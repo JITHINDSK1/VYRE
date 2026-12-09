@@ -1,10 +1,10 @@
-# OMEN 16 native 1080p experiment
+# OMEN 16 RTX 5050 optimized build
 
-Baseline source commit `f2d29fea48a920b608c2e750d25ebfe06e0288c2`, NVIDIA Windows v1.3.0. The profile requests Series S, 1920×1080, 1/1 title render scale, windowed presentation, full streamed texture detail, a 2,500 MB pool, and no PC upscaler, generated frames, or motion blur.
+Baseline source commit `f2d29fea48a920b608c2e750d25ebfe06e0288c2`, NVIDIA Windows v1.3.0. The profile requests Series S, 1920×1080, DLSS Quality, windowed presentation, full streamed texture detail, stock grass distance, a 3,000 MiB pool, and disabled frame generation and motion blur. DLSS Quality requests 1280×720 internally for 1920×1080 output. The launcher fixes the quality mode and frame-generation setting for the process.
 
 ## What the stock run measured
 
-These five-second samples were recorded on December 9, 2026. The log has no camera-direction markers. The user observed 16–19 FPS walking and about 28 FPS looking down.
+These historical 2,500 MiB samples predate the DLSS Quality profile. The five-second samples were recorded on December 9, 2026. The log has no camera-direction markers. The user observed 16–19 FPS walking and about 28 FPS looking down.
 
 | Window end (UTC) | FPS | Draws/frame | Submission preparation (ms/frame) | Recorded GPU wait (ms/frame) | Card busy |
 |---|---:|---:|---:|---:|---:|
@@ -21,25 +21,18 @@ The pager now estimates the size of the caller-owned map before acquiring the ti
 
 With card timing enabled the pager reports interval refusal counts, commit/decommit CPU time, storage-overlap query time, and sampled title-lock acquisition time. Divide acquisition nanoseconds by samples with a positive count. This includes lock-call overhead. The sums across workers can overlap. The optional `targets` timing mode groups raster work by bound targets and first viewport, and compute by pipeline. Target labels describe the first color allocation (or depth for a depth-only pass). A label alone cannot identify the selected mip or temporal-history input.
 
-## A/B procedure
+## Play
 
-Build from the repository root with `cargo build --release --locked -p larp`. For detailed frame capture build `cargo build --profile diag --locked -p larp --features diagnostics`. Use Windows PowerShell in this folder. Replace the install path below if needed.
+Open `Play-Optimized.cmd` in the installed LARP folder. It starts `bin/larp-optimized.exe`, uses the existing saves, and writes to a private warmed cache and timestamped logs. The original executable remains in `bin/larp.exe`. GPU profiling is disabled during normal gameplay.
 
-```powershell
-$install = 'C:\Games\larp-v1.3.0-windows-FULL\Larp'
-.\compare.ps1 -InstallRoot $install -Build stock
-.\compare.ps1 -InstallRoot $install -Build experimental
-.\compare.ps1 -InstallRoot $install -Build experimental -Trace pipelines
-.\compare.ps1 -InstallRoot $install -Build experimental -Trace targets
-.\compare.ps1 -InstallRoot $install -Build experimental -Trace frame
-```
+For a source rebuild use the pinned Rust toolchain and `cargo build --locked --release -p larp`. Copy the executable to `bin/larp-optimized.exe`, the CMD file to the installation root and `launch-optimized.ps1` to its bin directory. Back up existing INIs before applying the profile. Preserve unrelated personal settings. Seed `cache-optimized` from the stock cache with the game closed.
 
-Each invocation is a separate session. The runner copies the release runtime and user data once into `world-walk-lab` in the installation. Both builds share a new lab cache. The title path points to the existing game. Close the game before the initial copy. Warm both builds and load the same manual save for each comparison. The runner restores the profile before each run. Use trace-off runs for performance results. Alternate stock and experimental runs, reversing the order on the second pair.
+## Validation
 
-Hold the camera facing the same street for 30 seconds, face straight down for 30 seconds, then walk the same route for 60 seconds. Record local start/end times. Keep camera, weather, save, input, and visual settings consistent. Compare window p50/p95/p99 and the largest present intervals. Capture full-resolution stills and a pan from the same spot, checking foliage edges, distant signs, pavement mips, pop-in and ghosting. Check responsiveness separately. Use per-frame capture for run-wide 1% and 0.1% lows.
+Compare the optimized run with the archived stock windows above. Record the start and end of an ordinary walk, a dense city drive, and a lighter scene. Inspect the feature-creation line for DLSS Quality and 1920×1080 output, and confirm frame generation is off. Compare sharpness on distant signs, foliage stability, texture pop-in and motion response. The original log has no scene markers, so it provides historical context rather than a matched performance delta.
 
-Inspect the unique stdout and stderr logs under `world-walk-lab/logs`. Use pipeline timing to identify expensive graphics/compute programs and queue gaps, and target timing to inspect raster sizes. Timestamp collection adds overhead. In the frame build create an empty file named `now` in the printed capture folder at the test view. Inspect the operations, viewports, resource dimensions, views and temporal pass inputs. Half-resolution copies written by the stock PNG dumper cannot validate image sharpness. For the physical client PNG use `capture-quality.ps1 -InstallRoot $install` and return focus to the game.
+The 3,000 MiB stock session logged 24.4 million budget refusals in one minute, while Windows commit headroom fell to 1,631 MiB at another point. The GPU upload path was already active on the RTX 5050. Keep memory headroom and stream refusal rates in view alongside frame times. The normal, dense and lighter-scene targets are 30, 25 and 35–45 genuine FPS respectively. Qualification requires new gameplay measurements.
 
-For independent Series S quality trials the title exposes grass and object LOD, directional/local shadow quality and water-reflection dimensions. Several controls are marked untested in v1.3.0. Series X equivalence requires reference frames and pass measurements. Keep these controls fixed during the pager comparison.
+Selective fidelity controls include grass and object distance, directional/local shadow quality and water-reflection size. The title exposes these separately from the Series X profile. Equivalence with Series X and the cost in a particular scene need captures. The supplied profile restores the title grass distance and retains full textures, lighting and reflection defaults.
 
-Return to the installed Series S launcher to leave the lab. To restore motion blur in the original installation, restore the pre-change settings backup. The branch contains no game files, saves, machine logs or shader caches.
+For rollback, use the stock launcher and restore the INIs from the deployment backup if desired. Reverting the executable requires no cache deletion.
