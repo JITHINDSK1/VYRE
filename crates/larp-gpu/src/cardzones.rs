@@ -136,7 +136,13 @@ fn on() -> bool {
 /// Whether a draw is marked by its pipeline and not by its targets.
 #[inline(always)]
 pub(crate) fn draws_by_pipeline() -> bool {
-    times()
+    times() && !draws_by_viewport()
+}
+
+/// Group raster timestamps by target set and first viewport for resolution audits.
+pub(crate) fn draws_by_viewport() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_CARD_TIMES").as_deref() == Ok("targets"))
 }
 
 /// Marks a list keeps: one timestamp each and one at the close. By

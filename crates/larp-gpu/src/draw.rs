@@ -3337,6 +3337,18 @@ impl State {
         }
         if compute || crate::cardzones::draws_by_pipeline() {
             crate::cardzones::mark(list, p.pso.as_raw() as u64, || crate::cardzones::pipeline(p));
+        } else if crate::cardzones::times() && crate::cardzones::draws_by_viewport() {
+            let viewport = self.viewports.first().map(|v| (v.Width, v.Height));
+            let size_key = viewport.map_or(0, |(w, h)| {
+                (u64::from(w.to_bits()) << 32) | u64::from(h.to_bits())
+            });
+            crate::cardzones::mark(list, (self.targets_key ^ size_key.rotate_left(11)) | 2, || {
+                let target = self.targets_name();
+                match viewport {
+                    Some((w, h)) => format!("{target}, viewport {w}x{h}").into(),
+                    None => format!("{target}, no viewport recorded").into(),
+                }
+            });
         } else {
             crate::cardzones::mark(list, self.targets_key | 2, || self.targets_name());
         }

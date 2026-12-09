@@ -819,7 +819,6 @@ unsafe fn chunk(map: *mut u8, i: usize) -> *mut u64 {
 /// `physical_count` at +1, the base at +8, the chunks from +16), alive and
 /// the caller's for the call.
 pub unsafe fn alloc_map(map: *mut u8) -> bool {
-    let t = Locked::take();
     // SAFETY: the map's header and chunks, by the contract.
     let (virtuals, physicals) = unsafe { (usize::from(map.read()), usize::from(map.add(1).read())) };
     let count = virtuals + physicals;
@@ -838,8 +837,25 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
         }
     }
     let total = blocks.wrapping_add(u64::from(slots.wrapping_add(0xFFFF) & 0xFFFF_0000));
+    // The size fields belong to this caller for the call. Only the budget
+    // decision and hand-out need the shared title lock.
+    let sample = crate::cardzones::times() && {
+        thread_local! { static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+        CALLS.with(|n| {
+            let call = n.get().wrapping_add(1);
+            n.set(call);
+            call % 1024 == 0
+        })
+    };
+    let started = sample.then(std::time::Instant::now);
+    let t = Locked::take();
+    if let Some(started) = started {
+        add(MAP_LOCK_NS, started.elapsed().as_nanos() as u64);
+        add(MAP_LOCK_SAMPLES, 1);
+    }
     if t.used().wrapping_add(total) > t.budget() {
         t.starve();
+        drop(t);
         refuse(REFUSED_BUDGET, total);
         return false;
     }
@@ -1046,7 +1062,9 @@ const IN_FLIGHT_NS: usize = 26;
 /// (a refused map's estimate; a refused chunk's blocks or slots).
 const REFUSED_BUDGET_BYTES: usize = 27;
 const REFUSED_ROOM_BYTES: usize = 28;
-const COUNTS: usize = 29;
+const MAP_LOCK_NS: usize = 29;
+const MAP_LOCK_SAMPLES: usize = 30;
+const COUNTS: usize = 31;
 
 static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 static BREACHES: AtomicU64 = AtomicU64::new(0);
@@ -1186,6 +1204,14 @@ pub(crate) fn line(frames: f64) {
     }
     let n: [u64; COUNTS] = std::array::from_fn(|i| FRAME[i].swap(0, Relaxed));
     let c: [f64; COUNTS] = n.map(|n| n as f64 / frames);
+    if crate::cardzones::times() {
+        tracing::info!(
+            frames, budget_refusals = n[REFUSED_BUDGET], room_refusals = n[REFUSED_ROOM],
+            map_lock_samples = n[MAP_LOCK_SAMPLES], map_lock_acquire_ns_total = n[MAP_LOCK_NS],
+            commit_decommit_ns = n[SYSTEM_NS], storage_overlap_query_ns = n[IN_FLIGHT_NS],
+            "streaming interval (map lock sampled every 1024 calls per thread)"
+        );
+    }
     let mb = |b: u64| b as f64 / (1 << 20) as f64;
     let refused = Refused {
         budget: n[REFUSED_BUDGET],
