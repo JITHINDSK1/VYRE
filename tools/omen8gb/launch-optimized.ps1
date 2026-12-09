@@ -3,7 +3,7 @@ $install = Split-Path -Parent $PSScriptRoot
 $gameDir = (Get-Content -LiteralPath (Join-Path $install 'game-dir.txt') -TotalCount 1).Trim()
 $title = Join-Path $gameDir 'game_scarlett_master.exe'
 if (!(Test-Path -LiteralPath $title -PathType Leaf)) { throw "Could not find the configured game: $title" }
-$exe = Join-Path $PSScriptRoot 'larp-optimized.exe'
+$exe = Join-Path $PSScriptRoot 'larp.exe'
 if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Could not find the optimized executable: $exe" }
 Get-ChildItem Env:LARP_* | ForEach-Object { Remove-Item "Env:$($_.Name)" }
 $env:LARP_DATA_DIR = Join-Path $install 'data'

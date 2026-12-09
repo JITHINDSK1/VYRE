@@ -3,9 +3,9 @@ param([ValidateSet('stationary','pan','borderless')][string]$View = 'stationary'
       [Parameter(Mandatory)][string]$InstallRoot)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath $InstallRoot).Path
-$paths = @('bin/larp.exe','bin/larp-optimized.exe') |
+$paths = @('bin/larp.exe') |
     ForEach-Object { [IO.Path]::GetFullPath((Join-Path $root $_)) }
-$games = @(Get-Process larp,larp-optimized -ErrorAction SilentlyContinue | Where-Object { $_.Path -in $paths })
+$games = @(Get-Process larp -ErrorAction SilentlyContinue | Where-Object { $_.Path -in $paths })
 if ($games.Count -ne 1) { throw 'Start the installed Series S build and load the test save first.' }
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms

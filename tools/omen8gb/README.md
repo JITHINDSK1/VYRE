@@ -23,9 +23,9 @@ With card timing enabled the pager reports interval refusal counts, commit/decom
 
 ## Play
 
-Open `Play-Optimized.cmd` in the installed LARP folder. It starts `bin/larp-optimized.exe`, uses the existing saves, and writes to a private warmed cache and timestamped logs. The original executable remains in `bin/larp.exe`. GPU profiling is disabled during normal gameplay.
+Open `Play-Optimized.cmd` in the installed LARP folder. It starts `bin/larp.exe`, uses the existing saves, and writes to a private warmed cache and timestamped logs. The deployment backup contains the verified original executable. Keeping the active filename preserves the NVIDIA application profile. GPU profiling is disabled during normal gameplay.
 
-For a source rebuild use the pinned Rust toolchain and `cargo build --locked --release -p larp`. Copy the executable to `bin/larp-optimized.exe`, the CMD file to the installation root and `launch-optimized.ps1` to its bin directory. Back up existing INIs before applying the profile. Preserve unrelated personal settings. Seed `cache-optimized` from the stock cache with the game closed.
+For a source rebuild use the pinned Rust toolchain and `cargo build --locked --release -p larp`. Back up the original executable before copying the build to `bin/larp.exe`, the CMD file to the installation root and `launch-optimized.ps1` to its bin directory. Back up existing INIs before applying the profile. Preserve unrelated personal settings. Seed `cache-optimized` from the stock cache with the game closed.
 
 ## Validation
 
@@ -35,4 +35,4 @@ The 3,000 MiB stock session logged 24.4 million budget refusals in one minute, w
 
 Selective fidelity controls include grass and object distance, directional/local shadow quality and water-reflection size. The title exposes these separately from the Series X profile. Equivalence with Series X and the cost in a particular scene need captures. The supplied profile restores the title grass distance and retains full textures, lighting and reflection defaults.
 
-For rollback, use the stock launcher and restore the INIs from the deployment backup if desired. Reverting the executable requires no cache deletion.
+For rollback, close the game, restore the original executable from the deployment backup to `bin/larp.exe`, restore the original settings.ini, and use the stock launcher. Reverting the executable requires no cache deletion.
