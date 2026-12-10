@@ -174,7 +174,16 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "stream_budget",
         store: Store::Menu,
-        values: &[("", "menu.value.default"), ("2000", "2000 MB"), ("3000", "3000 MB"), ("4000", "4000 MB"), ("5000", "5000 MB"), ("6000", "6000 MB")],
+        values: &[
+            ("", "menu.value.default"),
+            ("2000", "2000 MB"),
+            ("2500", "2500 MB"),
+            ("3000", "3000 MB"),
+            ("3500", "3500 MB"),
+            ("4000", "4000 MB"),
+            ("5000", "5000 MB"),
+            ("6000", "6000 MB"),
+        ],
         first: Some("--stream-budget"),
     },
     Start {
@@ -184,12 +193,178 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("--card-budget"),
     },
     Start {
+        key: "no_tearing",
+        store: Store::Menu,
+        values: &[("", "menu.choice.off"), ("1", "menu.choice.on")],
+        first: Some("LARP_NO_TEARING"),
+    },
+    Start {
+        key: "hdr",
+        store: Store::Menu,
+        values: &[("", "menu.choice.off"), ("1", "menu.choice.on")],
+        first: Some("LARP_HDR"),
+    },
+    Start {
+        key: "dlss_preset",
+        store: Store::Menu,
+        values: &[
+            ("", "look.dlss_preset.default"),
+            ("J", "J"),
+            ("K", "K"),
+            ("L", "L"),
+            ("M", "M"),
+            ("0", "look.dlss_preset.ngx"),
+        ],
+        first: Some("LARP_DLSS_PRESET"),
+    },
+    Start {
+        key: "fg_hudless",
+        store: Store::Menu,
+        values: &[("", "menu.choice.on"), ("0", "menu.choice.off")],
+        first: Some("LARP_FG_HUDLESS"),
+    },
+    Start {
+        key: "fg_pace_made",
+        store: Store::Menu,
+        values: &[("", "menu.choice.on"), ("0", "menu.choice.off")],
+        first: Some("LARP_FG_PACE_MADE"),
+    },
+    Start {
+        key: "reflex_sleep",
+        store: Store::Menu,
+        values: &[("", "menu.choice.on"), ("0", "menu.choice.off")],
+        first: Some("LARP_REFLEX_SLEEP"),
+    },
+    Start {
+        key: "kept_mips_mb",
+        store: Store::Menu,
+        values: &[
+            ("", "menu.value.default"),
+            ("0", "0 MB"),
+            ("128", "128 MB"),
+            ("256", "256 MB"),
+            ("384", "384 MB"),
+            ("512", "512 MB"),
+        ],
+        first: Some("LARP_KEPT_MIPS_MB"),
+    },
+    Start {
+        key: "keep_drawn_pipelines",
+        store: Store::Menu,
+        values: &[("", "menu.choice.on"), ("0", "menu.choice.off")],
+        first: Some("LARP_KEEP_DRAWN_PIPELINES"),
+    },
+    Start {
+        key: "keep_world_load",
+        store: Store::Menu,
+        values: &[("", "menu.choice.off"), ("1", "menu.choice.on")],
+        first: Some("LARP_KEEP_WORLD_LOAD"),
+    },
+    Start {
+        key: "residency_priority",
+        store: Store::Menu,
+        values: &[("", "menu.choice.on"), ("0", "menu.choice.off")],
+        first: Some("LARP_RESIDENCY_PRIORITY"),
+    },
+    Start {
+        key: "residency_alias_pool",
+        store: Store::Menu,
+        values: &[("", "menu.choice.off"), ("1", "menu.choice.on")],
+        first: Some("LARP_RESIDENCY_ALIAS_POOL"),
+    },
+    Start {
+        key: "audio_lock",
+        store: Store::Menu,
+        values: &[("", "menu.choice.off"), ("1", "menu.choice.on")],
+        first: Some("LARP_AUDIO_LOCK"),
+    },
+    Start {
+        key: "cores",
+        store: Store::Menu,
+        values: &[
+            ("", "look.cores.fast"),
+            ("title", "look.cores.title"),
+            ("free", "look.cores.free"),
+        ],
+        first: Some("LARP_CORES"),
+    },
+    Start {
+        key: "wait_spin_us",
+        store: Store::Menu,
+        values: &[
+            ("", "0 us"),
+            ("25", "25 us"),
+            ("50", "50 us"),
+            ("100", "100 us"),
+            ("150", "150 us"),
+            ("200", "200 us"),
+        ],
+        first: Some("LARP_WAIT_SPIN_US"),
+    },
+    Start {
+        key: "pipeline_wait_ms",
+        store: Store::Menu,
+        values: &[
+            ("", "0 ms"),
+            ("4", "4 ms"),
+            ("8", "8 ms"),
+            ("12", "12 ms"),
+            ("16", "16 ms"),
+        ],
+        first: Some("LARP_PIPELINE_WAIT_MS"),
+    },
+    Start {
+        key: "dstorage_staging_mb",
+        store: Store::Menu,
+        values: &[
+            ("", "menu.value.default"),
+            ("32", "32 MB"),
+            ("64", "64 MB"),
+            ("128", "128 MB"),
+        ],
+        first: Some("LARP_DSTORAGE_STAGING_MB"),
+    },
+    Start {
+        key: "opt_fence_wait",
+        store: Store::Menu,
+        values: &[("", "menu.choice.on"), ("0", "menu.choice.off")],
+        first: Some("LARP_OPT_FENCE_WAIT"),
+    },
+    Start {
+        key: "descriptor_stripes",
+        store: Store::Menu,
+        values: &[
+            ("", "look.stripes.default"),
+            ("1", "look.stripes.1k"),
+            ("2", "look.stripes.16k"),
+        ],
+        first: Some("LARP_DESCRIPTOR_STRIPES"),
+    },
+    Start {
+        key: "texture_at_cache",
+        store: Store::Menu,
+        values: &[("", "menu.choice.off"), ("1", "menu.choice.on")],
+        first: Some("LARP_TEXTURE_AT_CACHE"),
+    },
+    Start {
+        key: "copy_memo",
+        store: Store::Menu,
+        values: &[("", "menu.choice.off"), ("1", "menu.choice.on")],
+        first: Some("LARP_COPY_MEMO"),
+    },
+    Start {
         key: "graphics_preset",
         store: Store::Menu,
         values: &[
             ("performance", "menu.choice.performance"),
             ("restore", "look.preset.performance.restore"),
         ],
+        first: None,
+    },
+    Start {
+        key: "omen_preset",
+        store: Store::Menu,
+        values: &[("apply", "look.preset.omen.apply")],
         first: None,
     },
 ];
@@ -488,6 +663,111 @@ pub(super) fn toggle_performance_preset(s: &mut State) {
     }
 }
 
+const OMEN_PICTURE_SETTINGS: &[(&str, &str)] = &[
+    ("resolution", "1920x1080"),
+    ("frame_rate", "60"),
+    ("upscaler", "dlss"),
+    ("upscaler_mode", "quality"),
+    ("upscaler_sharpening", "0.3"),
+    ("exposure", "0.0"),
+    ("frame_generation", "off"),
+    ("frame_generator", "dlss"),
+    ("reflex", "on"),
+    ("texture_detail", "full"),
+    ("nvapi_cvv", "default"),
+    ("first_person", "off"),
+    ("scaling_mode", "1/1"),
+    ("taa", "default"),
+    ("motion_blur", "off"),
+];
+
+const OMEN_RESET_MENU_KEYS: &[&str] = &[
+    "card_budget",
+    "stretch",
+    "no_tearing",
+    "hdr",
+    "dlss_preset",
+    "fg_backend",
+    "mfg_unlocker",
+    "fg_hudless",
+    "fg_pace_made",
+    "reflex_sleep",
+    "kept_mips_mb",
+    "keep_drawn_pipelines",
+    "keep_world_load",
+    "residency_priority",
+    "residency_alias_pool",
+    "audio_lock",
+    "cores",
+    "wait_spin_us",
+    "pipeline_wait_ms",
+    "dstorage_staging_mb",
+    "opt_fence_wait",
+    "descriptor_stripes",
+    "texture_at_cache",
+    "copy_memo",
+];
+
+/// Applies the "OMEN RTX 5050 Optimized" recommended preset and clears
+/// custom [untested] overrides back to Series S defaults without touching
+/// game saves, storage, or shader/pipeline caches.
+pub(super) fn apply_omen_preset(s: &mut State) {
+    let menu_file = s.path.with_file_name("menu_style.ini");
+    if s.path.is_file() {
+        let _ = std::fs::copy(&s.path, s.path.with_extension("ini.before-omen-reset"));
+    }
+    if menu_file.is_file() {
+        let _ = std::fs::copy(&menu_file, menu_file.with_extension("ini.before-omen-reset"));
+    }
+    // Clear any temporary performance-preset backup marker before applying.
+    for &(key, _) in PERFORMANCE_SETTINGS {
+        menu::set_value(s, &performance_backup_key(key), None);
+    }
+    menu::set_value(s, PERFORMANCE_BACKUP_MARKER, None);
+
+    // Apply Picture preset values (skipping any locked by shell env).
+    for &(key, value) in OMEN_PICTURE_SETTINGS {
+        if let Some(index) = s.opts.iter().position(|o| o.def.key == key)
+            && s.opts[index].env.is_none()
+            && let Some(pick) = super::parse(s.opts[index].def, value)
+        {
+            menu::change(s, index, pick);
+        }
+    }
+    // Reset all [untested] quality/RT/shadow/reflection/vegetation overrides to Series S defaults.
+    for index in 0..s.opts.len() {
+        if s.opts[index].def.page == larp_game::settings::Page::Untested
+            && s.opts[index].env.is_none()
+            && s.opts[index].wanted.is_some()
+        {
+            menu::change(s, index, None);
+        }
+    }
+    if !menu::console_fixed() && !menu::series_s(s) {
+        menu::switch_console(s);
+    }
+    if let Some(i) = start("display_mode")
+        && !fixed(i)
+        && let Some(to) = STARTS[i].values.iter().position(|(v, _)| *v == "borderless")
+    {
+        set(s, i, to);
+    }
+    if let Some(i) = start("stream_budget")
+        && !fixed(i)
+        && let Some(to) = STARTS[i].values.iter().position(|(v, _)| *v == "3000")
+    {
+        set(s, i, to);
+    }
+    for &key in OMEN_RESET_MENU_KEYS {
+        if let Some(i) = start(key)
+            && !fixed(i)
+        {
+            menu::set_value(s, key, None);
+        }
+    }
+    s.menu.note = Some(larp_core::i18n::text("look.preset.omen.applied").to_owned());
+}
+
 // ---------------------------------------------------------------- restart
 
 /// Starts larp again with the same command line and ends this run. The
@@ -746,6 +1026,21 @@ mod tests {
                 assert!(!seen.contains(v), "{}: {v} twice", o.key);
                 seen.push(v);
             }
+        }
+    }
+
+    #[test]
+    fn omen_preset_keys_and_choices_are_valid() {
+        for &(key, value) in OMEN_PICTURE_SETTINGS {
+            let setting = larp_game::settings::SETTINGS
+                .iter()
+                .find(|s| s.key == key)
+                .unwrap_or_else(|| panic!("missing setting {key}"));
+            assert_eq!(setting.page, larp_game::settings::Page::Picture);
+            assert!(super::super::parse(setting, value).is_some(), "{key}={value} invalid");
+        }
+        for &key in OMEN_RESET_MENU_KEYS {
+            assert!(start(key).is_some(), "missing start option {key}");
         }
     }
 }

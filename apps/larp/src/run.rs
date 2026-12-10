@@ -229,6 +229,7 @@ pub fn run(
     crate::subrender::recording_threads(&hash, image.base());
     bvh_builder(&image, &hash)?;
     crate::hooks::constant_uploads(&hash, image.base());
+    crate::hooks::fence_wait(&hash, image.base());
     crate::hooks::audio_mix_unlock(&hash, image.base());
     crate::hooks::spatial_audio_init(&hash, image.base());
     crate::hooks::capacities(&hash, image.base());
@@ -877,7 +878,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let Ok(storage) = cfg.data_subdir(&format!("{:08X}/storage", title.id)) else { return (stream, card) };
     let settings = storage.with_file_name("settings.ini");
     let value = |key: &str| larp_hle::settings::menu_value(&settings, key);
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 18] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 38] = [
         ("controls", "LARP_CONTROLS", |v| match v {
             "mnk" => Some("mnk"),
             "pad" => Some("pad"),
@@ -934,6 +935,66 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         ("advisor", "LARP_NO_ADVISOR", |v| (v == "0").then_some("1")),
         ("stretch", "LARP_STRETCH", |v| (v == "1").then_some("1")),
         ("display_mode", "LARP_DISPLAY_MODE", |v| (v == "borderless").then_some("borderless")),
+        ("no_tearing", "LARP_NO_TEARING", |v| (v == "1").then_some("1")),
+        ("hdr", "LARP_HDR", |v| (v == "1").then_some("1")),
+        ("dlss_preset", "LARP_DLSS_PRESET", |v| match v {
+            "0" => Some("0"),
+            "J" | "j" => Some("J"),
+            "K" | "k" => Some("K"),
+            "L" | "l" => Some("L"),
+            "M" | "m" => Some("M"),
+            _ => None,
+        }),
+        ("fg_hudless", "LARP_FG_HUDLESS", |v| (v == "0").then_some("0")),
+        ("fg_pace_made", "LARP_FG_PACE_MADE", |v| (v == "0").then_some("0")),
+        ("reflex_sleep", "LARP_REFLEX_SLEEP", |v| (v == "0").then_some("0")),
+        ("kept_mips_mb", "LARP_KEPT_MIPS_MB", |v| match v {
+            "0" => Some("0"),
+            "128" => Some("128"),
+            "256" => Some("256"),
+            "384" => Some("384"),
+            "512" => Some("512"),
+            _ => None,
+        }),
+        ("keep_drawn_pipelines", "LARP_KEEP_DRAWN_PIPELINES", |v| (v == "0").then_some("0")),
+        ("keep_world_load", "LARP_KEEP_WORLD_LOAD", |v| (v == "1").then_some("1")),
+        ("residency_priority", "LARP_RESIDENCY_PRIORITY", |v| (v == "0").then_some("0")),
+        ("residency_alias_pool", "LARP_RESIDENCY_ALIAS_POOL", |v| (v == "1").then_some("1")),
+        ("audio_lock", "LARP_AUDIO_LOCK", |v| (v == "1").then_some("1")),
+        ("cores", "LARP_CORES", |v| match v {
+            "title" => Some("title"),
+            "free" => Some("free"),
+            _ => None,
+        }),
+        ("wait_spin_us", "LARP_WAIT_SPIN_US", |v| match v {
+            "25" => Some("25"),
+            "50" => Some("50"),
+            "100" => Some("100"),
+            "150" => Some("150"),
+            "200" => Some("200"),
+            _ => None,
+        }),
+        ("pipeline_wait_ms", "LARP_PIPELINE_WAIT_MS", |v| match v {
+            "4" => Some("4"),
+            "8" => Some("8"),
+            "12" => Some("12"),
+            "16" => Some("16"),
+            _ => None,
+        }),
+        ("dstorage_staging_mb", "LARP_DSTORAGE_STAGING_MB", |v| match v {
+            "32" => Some("32"),
+            "64" => Some("64"),
+            "128" => Some("128"),
+            _ => None,
+        }),
+        ("opt_fence_wait", "LARP_OPT_FENCE_WAIT", |v| (v == "0").then_some("0")),
+        ("descriptor_stripes", "LARP_DESCRIPTOR_STRIPES", |v| match v {
+            "1" => Some("1"),
+            "2" => Some("2"),
+            _ => None,
+        }),
+        ("texture_at_cache", "LARP_TEXTURE_AT_CACHE", |v| (v == "1").then_some("1")),
+        ("copy_memo", "LARP_COPY_MEMO", |v| (v == "1").then_some("1")),
         ("panel_corner", "LARP_PANEL_CORNER", |v| match v {
             "top-right" => Some("top-right"),
             "bottom-left" => Some("bottom-left"),

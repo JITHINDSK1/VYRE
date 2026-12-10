@@ -107,18 +107,82 @@ impl Live {
 /// behind the build's five (two for each: `first_use_rec`, `worker_xrec`),
 /// by the record's address. A record's cells are never taken away: the
 /// title clears a record it allocates, and so are they then.
-static TRACK: std::sync::RwLock<Option<std::collections::HashMap<usize, &'static [std::sync::atomic::AtomicU64; 6]>>> = std::sync::RwLock::new(None);
+type TrackCells = [std::sync::atomic::AtomicU64; 6];
+static TRACK: std::sync::RwLock<Option<std::collections::HashMap<usize, &'static TrackCells>>> = std::sync::RwLock::new(None);
+
+thread_local! {
+    // Only addresses are cached. Values and clears still go to the same
+    // atomic cells on every worker, including when a title record is reused.
+    static TRACK_CACHE: [std::cell::Cell<Option<(usize, &'static TrackCells)>>; 64] =
+        const { [const { std::cell::Cell::new(None) }; 64] };
+}
 
 /// Where record `entry` keeps pointer `kind` (0, 1) of queue slot `slot`
 /// (5 to 7).
 extern "C" fn track_cell(entry: usize, slot: usize, kind: usize) -> *const std::sync::atomic::AtomicU64 {
     let at = ((slot - BUILT) * 2 + kind).min(5);
-    if let Some(cells) = TRACK.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|map| map.get(&entry)) {
-        return &cells[at];
+    TRACK_CACHE.with(|cache| {
+        let slot = &cache[((entry >> 4) ^ (entry >> 10)) & (cache.len() - 1)];
+        if let Some((key, cells)) = slot.get() && key == entry {
+            return &cells[at] as *const _;
+        }
+        let cells = shared_cells(entry);
+        slot.set(Some((entry, cells)));
+        &cells[at]
+    })
+}
+
+fn shared_cells(entry: usize) -> &'static TrackCells {
+    if let Some(cells) = TRACK.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|map| map.get(&entry).copied()) {
+        return cells;
     }
     let mut map = TRACK.write().unwrap_or_else(|e| e.into_inner());
-    let cells = *map.get_or_insert_with(Default::default).entry(entry).or_insert_with(|| Box::leak(Box::new([const { std::sync::atomic::AtomicU64::new(0) }; 6])));
-    &cells[at]
+    *map.get_or_insert_with(Default::default).entry(entry).or_insert_with(|| Box::leak(Box::new([const { std::sync::atomic::AtomicU64::new(0) }; 6])))
+}
+
+#[cfg(test)]
+#[test]
+fn cached_record_cells_follow_shared_resets_and_key_collisions() {
+    let a = 0x123400;
+    let b = a + 0x10000;
+    let cell = track_cell(a, BUILT, 0);
+    shared_cells(a)[0].store(17, Ordering::Relaxed);
+    std::thread::spawn(move || {
+        assert_eq!(track_cell(a, BUILT, 0), &shared_cells(a)[0] as *const _);
+        track_made(a, 0);
+    }).join().unwrap();
+    assert_eq!(shared_cells(a)[0].load(Ordering::Relaxed), 0);
+    assert_ne!(track_cell(b, BUILT, 0), cell);
+    assert_eq!(track_cell(a, BUILT, 0), cell);
+    assert_eq!(track_cell(a, BUILT + 2, 1), &shared_cells(a)[5] as *const _);
+}
+
+/// Isolate lookup overhead from game and GPU timing. Run explicitly on
+/// the target CPU; differences here are not frame-time predictions.
+#[test]
+#[ignore]
+fn profile_record_lookup() {
+    use std::hint::black_box;
+    const CALLS: usize = 500_000;
+    for working_set in [32, 4096] {
+        for i in 0..working_set {
+            shared_cells(0x100000 + i * 32);
+        }
+        for cached in [false, true, true, false] {
+            let start = std::time::Instant::now();
+            for i in 0..CALLS {
+                let key = black_box(0x100000 + (i % working_set) * 32);
+                let cell = if cached {
+                    track_cell(key, BUILT, 0)
+                } else {
+                    &shared_cells(key)[0] as *const _
+                };
+                black_box(cell);
+            }
+            eprintln!("working_set={working_set} cached={cached} ns_per_lookup={:.1}",
+                start.elapsed().as_nanos() as f64 / CALLS as f64);
+        }
+    }
 }
 
 /// After the title cleared a record it just allocated (`entry`).

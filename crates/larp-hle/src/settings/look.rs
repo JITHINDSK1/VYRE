@@ -77,11 +77,10 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.display",
         &[
-            ("look.section.output", &["*console", "+display_mode", "resolution", "frame_rate", "sync_interval"]),
-            ("look.section.image", &["gamma", "exposure"]),
+            ("look.section.output", &["*console", "+display_mode", "resolution", "frame_rate", "sync_interval", "+no_tearing", "+stretch"]),
+            ("look.section.image", &["gamma", "exposure", "+hdr"]),
             ("look.section.language", &["language"]),
-            ("look.section.output", &["+stretch"]),
-            ("look.section.menu", &["*style", "*see", "*text", "*export", "*import", "*restart"]),
+            ("look.section.menu", &["*style", "*see", "*text", "*export", "*import", "+omen_preset", "*restart"]),
         ],
     ),
     (
@@ -106,22 +105,32 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     ),
     (
         "look.tab.memory",
-        &[("look.section.memory", &["+stream_budget", "+card_budget", "*heap", "nvapi_cvv"])],
+        &[
+            ("look.section.memory", &["+stream_budget", "+card_budget", "*heap", "nvapi_cvv", "+kept_mips_mb", "+dstorage_staging_mb"]),
+            ("look.section.residency", &["+keep_drawn_pipelines", "+keep_world_load", "+residency_priority", "+residency_alias_pool", "+audio_lock"]),
+        ],
     ),
     (
         "look.tab.upscaling",
         &[
-            ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening"]),
-            ("look.section.detail", &["taa", "texture_detail", "+graphics_preset"]),
+            ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "+dlss_preset", "upscaler_sharpening"]),
+            ("look.section.detail", &["taa", "texture_detail", "+omen_preset", "+graphics_preset"]),
         ],
     ),
     (
         "look.tab.frames",
         &[
-            ("look.section.generation", &["frame_generation", "frame_generator", "+fg_backend"]),
+            ("look.section.generation", &["frame_generation", "frame_generator", "+fg_backend", "+fg_hudless", "+fg_pace_made"]),
             ("look.section.compat", &["+mfg_unlocker"]),
-            ("look.section.latency", &["reflex"]),
+            ("look.section.latency", &["reflex", "+reflex_sleep"]),
             ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
+        ],
+    ),
+    (
+        "look.tab.performance",
+        &[
+            ("look.section.cpu_sync", &["+cores", "+opt_fence_wait", "+wait_spin_us", "+pipeline_wait_ms"]),
+            ("look.section.experimental", &["+descriptor_stripes", "+texture_at_cache", "+copy_memo"]),
         ],
     ),
 ];
@@ -403,6 +412,11 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     super::extra::apply_performance_preset(s);
                 } else if act & (RESET | LEFT) != 0 {
                     super::extra::restore_performance_preset(s);
+                }
+            }
+            Some(&Item::Start(i)) if super::extra::STARTS[i].key == "omen_preset" => {
+                if act & (CONFIRM | RIGHT | RESET) != 0 {
+                    super::extra::apply_omen_preset(s);
                 }
             }
             Some(&Item::Start(i)) if super::extra::fixed(i) => {
@@ -761,6 +775,7 @@ fn view(s: &State) -> View {
                 o.key,
                 "display_mode"
                     | "graphics_preset"
+                    | "omen_preset"
                     | "ds_trigger_strength"
                     | "ds_lightbar"
                     | "haptics_gain"
