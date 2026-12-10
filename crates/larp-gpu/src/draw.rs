@@ -344,10 +344,10 @@ fn every_rebound_stride_table_lives_until_the_list_is_released() {
         .map(|heap| std::ptr::from_ref(heap.host().unwrap()) as usize)
         .collect();
     {
-        let mut guard = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
-        let picks = guard.get_or_insert_with(Default::default);
-        for &at in &host_pointers {
-            picks.entry(at).or_insert_with(Picks::default);
+        let guard = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
+        for at in &host_pointers {
+            assert!(guard.as_ref().and_then(|picks| picks.get(at)).is_some_and(|p| p.passes > 0),
+                    "each heap must run its own refresh even on the same list");
         }
     }
     drop(heaps);
@@ -1760,16 +1760,6 @@ struct Span<T = crate::shadow::Shadow> {
     to: std::collections::BTreeMap<u64, u32>,
     min_from: u64,
     max_to: u64,
-}
-
-/// Monotonic per-frame gate for [`State::heap_buffers`]: `0` means no pass has
-/// run yet and `frame + 1` stamps `frame`, so out-of-order recorder arrivals
-/// (`11, 10, 11`) cannot regress the gate and re-admit a frame.
-/// `saturating_add(1)` gives both `u64::MAX - 1` and `u64::MAX` the stamp
-/// `u64::MAX`, which is admitted once.
-fn admit_heap_pass_frame(last_stamp: &AtomicU64, frame: u64) -> bool {
-    let stamp = frame.saturating_add(1);
-    last_stamp.fetch_max(stamp, Ordering::AcqRel) < stamp
 }
 
 /// Per host view heap: what each slot's buffer view reads, kept from pass to
@@ -3991,29 +3981,21 @@ impl State {
         self.heap_tables[0] = asked;
         // The sweep is once per list, but every bound table must live until
         // execution, including a second heap bound after the first sweep.
-        if let Some(buffer) = host.strides_buffer() {
+        if let Some(buffer) = host.strides_buffer()
+            && list.first_use(buffer.as_raw() as usize)
+        {
             list.keep(buffer);
         }
-        // One key per list, as textures have: no title resource is there.
-        const ONCE: usize = usize::MAX - 0x5e;
-        if !list.first_use(ONCE) {
-            return Some(gpu);
-        }
-        // The pass itself once per frame: per list it ran up to 51 times a
-        // frame over 81,000 views and 4,100 host copies, 18 s of every
-        // frame.
-        // shortcut: what the title writes into such buffers between lists
-        // of one frame is seen a frame late.
-        static FRAME: AtomicU64 = AtomicU64::new(0);
-        static WHOLE_PASS: Mutex<()> = Mutex::new(());
+        // Other heaps in the same list or frame can name entirely different
+        // copies. Publish completion per heap, after scheduling its refreshes.
         let frame = crate::frame::current();
-        if FRAME.load(Ordering::Acquire) >= frame.saturating_add(1) {
+        let stamp = frame.saturating_add(1);
+        let (completed, pass_lock) = &host.buffer_pass;
+        if completed.load(Ordering::Acquire) >= stamp {
             return Some(gpu);
         }
-        // Serialize admitted passes through refresh so a later frame cannot
-        // overtake an earlier frame's copies.
-        let _pass = WHOLE_PASS.lock().unwrap_or_else(|e| e.into_inner());
-        if !admit_heap_pass_frame(&FRAME, frame) {
+        let _pass = pass_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if completed.load(Ordering::Relaxed) >= stamp {
             return Some(gpu);
         }
         let started = std::time::Instant::now();
@@ -4201,14 +4183,15 @@ impl State {
         // (and must be refreshed every frame so streamed geometry is never
         // drawn from stale buffers). Each copy tracks its own monotonic
         // last-refreshed frame stamp (`Shadow::whole_due`) so an unwatched
-        // copy is refreshed at most once per strictly newer frame without
-        // keeping a map of past copy IDs.
+        // copy can coalesce a full-range refresh. Partial ranges of another
+        // heap still need to reach the list.
         for (shadow, from, to) in spans.iter() {
-            if shadow.unwatched() && !shadow.whole_due(frame) {
+            if shadow.unwatched() && shadow.span() == (*from, to - from) && !shadow.whole_due(frame) {
                 continue;
             }
             shadow.refresh(list, *from, to - from, Ask::sized(Who::HeapViews, to - from));
         }
+        completed.store(stamp, Ordering::Release);
         drop(_pass);
         HEAP_PASS_VIEWS[0].fetch_add(slots.len() as u64, Ordering::Relaxed);
         HEAP_PASS_VIEWS[1].fetch_add(spans.len() as u64, Ordering::Relaxed);
@@ -8236,9 +8219,8 @@ mod hud_scissors_reuse_tests {
 #[cfg(test)]
 mod picks_tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::{Picked, Picks, admit_heap_pass_frame};
+    use super::{Picked, Picks};
 
     fn snap_sorted(picks: &mut Picks<u32>) -> Vec<(u32, u64, u64)> {
         let mut out: Vec<(u32, u64, u64)> =
@@ -8345,43 +8327,6 @@ mod picks_tests {
             picks.update(slot, now);
             assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
         }
-    }
-
-    #[test]
-    fn heap_pass_frame_gate_rejects_out_of_order_and_duplicate_frames() {
-        let gate = AtomicU64::new(0);
-        let frames = [0u64, 0, 11, 10, 11, 12];
-        let admitted: Vec<bool> = frames.iter().map(|&f| admit_heap_pass_frame(&gate, f)).collect();
-        assert_eq!(admitted, vec![true, false, true, false, false, true]);
-        assert_eq!(gate.load(Ordering::Relaxed), 13);
-
-        assert!(admit_heap_pass_frame(&gate, u64::MAX - 2));
-        assert_eq!(gate.load(Ordering::Acquire), u64::MAX - 1);
-        assert!(admit_heap_pass_frame(&gate, u64::MAX - 1));
-        assert_eq!(gate.load(Ordering::Acquire), u64::MAX);
-        assert!(!admit_heap_pass_frame(&gate, u64::MAX));
-        assert!(!admit_heap_pass_frame(&gate, 0));
-    }
-
-    #[test]
-    fn heap_pass_fast_path_and_gate_agree_at_saturation() {
-        let gate = AtomicU64::new(0);
-        let fast_path = |frame: u64| gate.load(Ordering::Acquire) >= frame.saturating_add(1);
-
-        assert!(!fast_path(u64::MAX - 2));
-        assert!(admit_heap_pass_frame(&gate, u64::MAX - 2));
-        assert!(fast_path(u64::MAX - 2));
-
-        // Both recorders miss the fast path. By the time the earlier frame
-        // acquires the mutex, the later frame has already been admitted.
-        assert!(!fast_path(u64::MAX - 1));
-        assert!(!fast_path(u64::MAX));
-        assert!(admit_heap_pass_frame(&gate, u64::MAX));
-        assert!(!admit_heap_pass_frame(&gate, u64::MAX - 1));
-
-        assert!(fast_path(u64::MAX - 2));
-        assert!(fast_path(u64::MAX - 1));
-        assert!(fast_path(u64::MAX));
     }
 
     #[test]

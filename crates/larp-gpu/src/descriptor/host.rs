@@ -61,6 +61,8 @@ fn null_kind_buf_uav(view: &View) -> u8 {
 }
 
 pub(crate) struct HostHeap {
+    /// Last completed buffer-view refresh (frame + 1) and its recorder lock.
+    pub(crate) buffer_pass: (std::sync::atomic::AtomicU64, Mutex<()>),
     pub(crate) heap: ID3D12DescriptorHeap,
     cpu: usize,
     /// The heap's first shader-visible handle (`GetGPUDescriptorHandleForHeapStart`).
@@ -528,6 +530,7 @@ impl HostHeap {
             .unwrap_or(0);
         let stripes = Stripes::new(count as usize, mode);
         let h = HostHeap {
+            buffer_pass: Default::default(),
             heap,
             cpu,
             gpu,
