@@ -288,11 +288,12 @@ pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
     // askings a frame with the switch on, as without it). They are asked
     // here, once; what is not write-watched stays with `writes`.
     let mut ahead = std::mem::take(&mut j.ahead);
+    let g = guards();
     let added = ask_once_uncovered(
         &mut ahead,
         ranges,
         |first| {
-            if known_view(&guards(), first) {
+            if known_view(&g, first) {
                 crate::vmcalls::spared();
                 true
             } else {
@@ -301,6 +302,7 @@ pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
         },
         |first, last| ask_kernel(j, first, last),
     );
+    drop(g);
     j.ahead = ahead;
     #[cfg(feature = "diagnostics")]
     if !added.is_empty() {

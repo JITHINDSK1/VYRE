@@ -1,4 +1,4 @@
-param([switch]$Intro, [switch]$Measure, [switch]$GpuTimings)
+﻿param([switch]$Intro, [switch]$Measure, [switch]$GpuTimings)
 $ErrorActionPreference = 'Stop'
 $install = Split-Path -Parent $PSScriptRoot
 $gameDir = (Get-Content -LiteralPath (Join-Path $install 'game-dir.txt') -TotalCount 1).Trim()
@@ -26,7 +26,8 @@ $log = Join-Path $logs ('optimized-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 $args_ = @('run', ('"' + $title + '"'), '--execute', '--')
 if (-not $Intro) { $args_ += '-skipToIIS' }
 
-Write-Host 'LarpCity v1.3.0 | User-controlled F10 settings (persisted in data\7952987A\)'
+Write-Host 'VYRE v0.1.0-alpha (LarpCity v1.3.0 fork) — Less overhead. More frames.'
+Write-Host 'User-controlled F10 settings (persisted in data\7952987A\)'
 $p = Start-Process -FilePath $exe -ArgumentList $args_ -WorkingDirectory $install -Wait -PassThru -NoNewWindow -RedirectStandardOutput "$log.out.log" -RedirectStandardError "$log.err.log"
 
 $sizes = @(Select-String -LiteralPath "$log.err.log" -Pattern 'DLSS: feature made render=(\d+x\d+) output=(\d+x\d+)' |

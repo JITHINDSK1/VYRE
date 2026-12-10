@@ -164,7 +164,8 @@ pub fn print(options: &str) {
         .map(|(name, value)| (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()))
         .collect();
     let system = system();
-    larp_core::runinfo::set("larp", format!("build {} ({}), commit {}", build_name(), flavor(build_name()), commit()));
+    println!("vyre           VYRE v0.1.0-alpha — VRAM Yield & Rendering Efficiency | Less overhead. More frames. (LarpCity v1.3.0 fork)");
+    larp_core::runinfo::set("larp", format!("VYRE v0.1.0-alpha / build {} ({}), commit {}", build_name(), flavor(build_name()), commit()));
     for line in lines(build_name(), commit(), exe.as_deref().and_then(hash_file), &system, options, &env) {
         println!("{line}");
     }

@@ -226,3 +226,35 @@ fn repeated_texture_layouts_match_the_driver() {
         println!("14336 texture layout queries cached={cached} elapsed_us={}", start.elapsed().as_micros());
     }
 }
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires D3D12; verifies 4-pool size segregation places small, medium, large, and target textures"]
+fn segregated_texture_pools_place_all_size_classes() {
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    let host = crate::host::host().expect("D3D12 host");
+    let base = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Width: 32,
+        Height: 32,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        ..Default::default()
+    };
+    let sizes = [
+        base,                                                                                      // <= 128 KiB (4K pool)
+        D3D12_RESOURCE_DESC { Width: 512, Height: 256, ..base },                                   // 512 KiB (medium pool)
+        D3D12_RESOURCE_DESC { Width: 1024, Height: 1024, ..base },                                 // 4 MiB (large pool)
+        D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, Width: 256, ..base }, // RT target pool
+    ];
+    let held: Vec<_> = sizes
+        .iter()
+        .map(|d| texture(host, d, D3D12_RESOURCE_STATE_COMMON).expect("placed texture"))
+        .collect();
+    assert_eq!(held.len(), 4);
+    let [blocks, pooled, all] = blocks().expect("blocks");
+    assert!(blocks >= 1 && pooled <= all);
+}

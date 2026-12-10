@@ -1,0 +1,106 @@
+name: Performance & Frame-Pacing Report
+description: Report FPS, frame-time stability, VRAM usage, stuttering, or visual behavior on VYRE.
+title: "[Perf]: "
+labels: ["performance", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping test **VYRE**!
+        Currently, **RTX 5050 Laptop (8 GB GDDR7)** is the active development hardware. All other GPUs are **unvalidated** until independent community reports arrive.
+
+        Please separate **base FPS** (frame generation OFF) from **frame-generated FPS** whenever possible, and attach sanitized logs using `bin\larp.exe zip-logs`. Do **not** upload game files, saves, shader caches, or logs containing private paths/credentials.
+
+  - type: input
+    id: vyre_version
+    attributes:
+      label: VYRE Version & Build Commit
+      description: Found in the startup console line or window bar (e.g. `VYRE v0.1.0-alpha (<commit>)`).
+      placeholder: "e.g. VYRE v0.1.0-alpha (abc1234)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware, OS & Driver
+      description: Exact GPU + VRAM size, CPU + system RAM, GPU driver version, and Windows/Linux version.
+      placeholder: |
+        - GPU & VRAM: e.g. RTX 5050 Laptop GPU 8 GB GDDR7 (115 W) / RTX 4060 8 GB / RX 7600 8 GB
+        - CPU & RAM: e.g. Ryzen AI 7 350, 24 GB DDR5-5600
+        - Driver version: e.g. NVIDIA 59x.xx / Adrenalin xx.xx
+        - OS & Display: e.g. Windows 11 24H2, 1920x1200 (1920x1080 borderless)
+    validations:
+      required: true
+
+  - type: textarea
+    id: settings
+    attributes:
+      label: Graphics Settings & Launcher Options
+      description: List your active F10 settings, console profile, streaming budget, and any `LARP_*` env vars or `-Measure` flags.
+      placeholder: |
+        - Console Profile: Series S / Series X
+        - Preset / Texture Detail: VYRE OMEN RTX 5050 Optimized / Full
+        - Display Mode & Resolution: Borderless 1920x1080
+        - Upscaler & Mode: DLSS Quality / FSR / Native
+        - Frame Generation: Off / DLSS 2x / 3x / 4x (state clearly!)
+        - Ray Tracing / Shadows / Grass / Streaming Budget: e.g. Default Series S / 3000 MB
+    validations:
+      required: true
+
+  - type: textarea
+    id: fps_metrics
+    attributes:
+      label: FPS & Frame-Time Measurements
+      description: Report **Base FPS** (FG OFF) separately from **Frame-Generated FPS** (if tested). Include scene breakdown (indoors, light outdoors, dense driving), averages, and 1% lows.
+      placeholder: |
+        - Indoors — Base Avg FPS / 1% Low:
+        - Outdoors (walking) — Base Avg FPS / 1% Low:
+        - Demanding Driving — Base Avg FPS / 1% Low (and p95/p99/worst ms if using `-Measure`):
+        - Frame-Generated FPS (if enabled separately):
+    validations:
+      required: true
+
+  - type: textarea
+    id: vram_and_stutters
+    attributes:
+      label: VRAM Usage, Paging & Stutters
+      description: Note DXGI local VRAM / shared memory usage (if observed), streaming budget pressure, shader warmup completion, or traversal/driving hitching.
+      placeholder: |
+        - Observed VRAM / Shared Memory usage:
+        - Was shader cache already warmed before measuring? Yes / No
+        - Stutter / frame-pacing observations:
+    validations:
+      required: true
+
+  - type: textarea
+    id: visuals_and_crashes
+    attributes:
+      label: Visual Defects, Flickering & Crashes
+      description: Describe any missing/flickering foliage, texture pop-in, UI scaling glitches, or crashes (`0x887A0005`, etc.), or write "None observed".
+      placeholder: "e.g. No missing foliage while panning; no crashes in 15-minute driving run."
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized Diagnostic Logs
+      description: |
+        Run `bin\larp.exe zip-logs` or attach sanitized `logs\optimized-*.err.log` (`title present interval` / `title submit breakdown` lines if using `-Measure`).
+        Before uploading, check logs to remove any personal machine usernames or private folder paths.
+      placeholder: "Drag and drop sanitized zip-logs archive or paste interval summary lines here"
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-Submission Checklist
+      options:
+        - label: I reported Base FPS separately from Frame-Generated FPS.
+          required: true
+        - label: I allowed shader/PSO warmup to finish before taking measurements.
+          required: true
+        - label: My report contains NO copyrighted game files, saves, caches, credentials, or unredacted private paths.
+          required: true
