@@ -550,10 +550,12 @@ impl State {
 
     fn written_at(base: usize, page: u32, order: usize) -> bool {
         let Some(f) = IN_FLIGHT.get() else { return false };
-        let started = std::time::Instant::now();
+        let started = pager_timer();
         let written = f(base + page as usize * PAGE, PAGE << order);
         add(IN_FLIGHT_ASKS, 1);
-        add(IN_FLIGHT_NS, started.elapsed().as_nanos() as u64);
+        if let Some(started) = started {
+            add(IN_FLIGHT_NS, started.elapsed().as_nanos() as u64);
+        }
         written
     }
 
@@ -589,11 +591,13 @@ impl State {
     fn commit(&self, page: u32, pages: u32) -> bool {
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
         let _zone = larp_tracy::zone_fine!("streamed: arena pages committed");
-        let started = std::time::Instant::now();
+        let started = pager_timer();
         let (at, len) = (self.address(page), pages as usize * PAGE);
         // SAFETY: inside the arena's reservation, which is ours.
         let done = unsafe { VirtualAlloc(at as *const _, len, MEM_COMMIT, PAGE_READWRITE) };
-        add(SYSTEM_NS, started.elapsed().as_nanos() as u64);
+        if let Some(started) = started {
+            add(SYSTEM_NS, started.elapsed().as_nanos() as u64);
+        }
         if done.is_null() {
             tracing::error!(
                 at = format_args!("{at:#x}"),
@@ -619,12 +623,14 @@ impl State {
     fn decommit_at(base: usize, page: u32, pages: u32) {
         use windows_sys::Win32::System::Memory::{MEM_DECOMMIT, VirtualFree};
         let _zone = larp_tracy::zone_fine!("streamed: arena pages decommitted");
-        let started = std::time::Instant::now();
+        let started = pager_timer();
         let (at, len) = (base + page as usize * PAGE, pages as usize * PAGE);
         // SAFETY: pages of the arena's reservation that nothing is handed
         // out in and no storage read writes (`give`, `settle`).
         let done = unsafe { VirtualFree(at as *mut _, len, MEM_DECOMMIT) } != 0;
-        add(SYSTEM_NS, started.elapsed().as_nanos() as u64);
+        if let Some(started) = started {
+            add(SYSTEM_NS, started.elapsed().as_nanos() as u64);
+        }
         if !done {
             tracing::error!(
                 at = format_args!("{at:#x}"),
@@ -1058,6 +1064,11 @@ static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 static BREACHES: AtomicU64 = AtomicU64::new(0);
 /// Bytes of the arena committed now.
 static COMMITTED: AtomicU64 = AtomicU64::new(0);
+
+/// Only sample the monotonic clock when timing diagnostics or debug logs are enabled.
+fn pager_timer() -> Option<std::time::Instant> {
+    (crate::cardzones::times() || tracing::enabled!(tracing::Level::DEBUG)).then(std::time::Instant::now)
+}
 
 fn add(i: usize, n: u64) {
     FRAME[i].fetch_add(n, Relaxed);
