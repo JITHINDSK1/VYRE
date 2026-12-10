@@ -71,13 +71,49 @@ extern "C" HRESULT larp_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapt
 static const UINT64 SMALL_MOST = 128 << 10;
 
 // DirectX-Headers exposes the COM return buffer explicitly on Windows GNU.
-static D3D12_RESOURCE_ALLOCATION_INFO allocation_info(ID3D12Device* device, const D3D12_RESOURCE_DESC* desc) {
+static D3D12_RESOURCE_ALLOCATION_INFO query_allocation_info(ID3D12Device* device, const D3D12_RESOURCE_DESC* desc) {
 #if defined(_MSC_VER) || !defined(_WIN32)
     return device->GetResourceAllocationInfo(0, 1, desc);
 #else
     D3D12_RESOURCE_ALLOCATION_INFO info;
     return *device->GetResourceAllocationInfo(&info, 0, 1, desc);
 #endif
+}
+
+// The process owns one allocator/device for its lifetime. Repeated placements
+// of the same texture shape have the same driver-reported layout. Cache only
+// that immutable answer; allocation, heap growth and placement still run.
+static bool same_desc(const D3D12_RESOURCE_DESC& a, const D3D12_RESOURCE_DESC& b) {
+    return a.Dimension == b.Dimension && a.Alignment == b.Alignment && a.Width == b.Width &&
+           a.Height == b.Height && a.DepthOrArraySize == b.DepthOrArraySize && a.MipLevels == b.MipLevels &&
+           a.Format == b.Format && a.SampleDesc.Count == b.SampleDesc.Count &&
+           a.SampleDesc.Quality == b.SampleDesc.Quality && a.Layout == b.Layout && a.Flags == b.Flags;
+}
+
+static D3D12_RESOURCE_ALLOCATION_INFO allocation_info(ID3D12Device* device, const D3D12_RESOURCE_DESC* desc) {
+    struct Entry {
+        ID3D12Device* device;
+        D3D12_RESOURCE_DESC desc;
+        D3D12_RESOURCE_ALLOCATION_INFO info;
+    };
+    static thread_local Entry entries[64] = {};
+    // Most dimensions and both common alignments are powers of two.
+    // Folding high bits keeps these from all mapping to the same entry.
+    UINT64 shape = (desc->Width * 31 + desc->Height) * 31 + desc->Alignment;
+    shape = (shape * 31 + desc->Format) * 31 + desc->MipLevels;
+    shape ^= shape >> 16;
+    shape ^= shape >> 8;
+    Entry& e = entries[(shape ^ (shape >> 6)) & 63];
+    if (e.device == device && same_desc(e.desc, *desc)) return e.info;
+    const auto info = query_allocation_info(device, desc);
+    if (info.SizeInBytes && info.SizeInBytes != UINT64_MAX) e = {device, *desc, info};
+    return info;
+}
+
+// Read the same layout path in the host-device regression test.
+extern "C" void larp_d3d12ma_layout(ID3D12Device* device, const D3D12_RESOURCE_DESC* desc,
+                                     BOOL cached, D3D12_RESOURCE_ALLOCATION_INFO* out) {
+    *out = cached ? allocation_info(device, desc) : query_allocation_info(device, desc);
 }
 
 // What `desc` takes placed on 4 KiB, where that is allowed and is less than `whole` (what it takes

@@ -189,3 +189,40 @@ pub(crate) fn blocks() -> Option<[u64; 3]> {
     }
     Some([count, pooled, all])
 }
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires D3D12; compares cached and uncached driver answers and timing"]
+fn repeated_texture_layouts_match_the_driver() {
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    unsafe extern "C" {
+        fn larp_d3d12ma_layout(device: *mut c_void, desc: *const D3D12_RESOURCE_DESC,
+            cached: i32, out: *mut D3D12_RESOURCE_ALLOCATION_INFO);
+    }
+    let host = crate::host::host().expect("D3D12 host");
+    let base = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D, Width: 128, Height: 128,
+        DepthOrArraySize: 1, MipLevels: 1, Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, ..Default::default()
+    };
+    let shapes = [base, D3D12_RESOURCE_DESC { Width: 1024, ..base },
+        D3D12_RESOURCE_DESC { MipLevels: 4, ..base }, D3D12_RESOURCE_DESC { DepthOrArraySize: 5, ..base },
+        D3D12_RESOURCE_DESC { Format: DXGI_FORMAT_BC3_UNORM, ..base },
+        D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, ..base },
+        D3D12_RESOURCE_DESC { Alignment: D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT as u64, Width: 32, ..base }];
+    let layout = |d: &D3D12_RESOURCE_DESC, cached: bool| {
+        let mut info = D3D12_RESOURCE_ALLOCATION_INFO::default();
+        // SAFETY: live host and complete description, and a writable result.
+        unsafe { larp_d3d12ma_layout(host.device.as_raw(), d, i32::from(cached), &mut info); }
+        (info.SizeInBytes, info.Alignment)
+    };
+    let expected = shapes.map(|d| layout(&d, false));
+    for cached in [false, true, true, false] {
+        let start = std::time::Instant::now();
+        for _ in 0..2048 {
+            for (d, &want) in shapes.iter().zip(&expected) { assert_eq!(layout(d, cached), want); }
+        }
+        println!("14336 texture layout queries cached={cached} elapsed_us={}", start.elapsed().as_micros());
+    }
+}
