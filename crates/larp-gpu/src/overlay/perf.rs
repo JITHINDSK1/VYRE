@@ -212,6 +212,63 @@ fn frame_lows_match_the_sorted_tail_across_cutoffs_and_ties() {
     }
 }
 
+/// Optional capture at title present, independent of F9 and generated presents.
+/// A line covers one disjoint minute. Menus and loads remain in the data.
+mod capture {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    struct Window {
+        begin: Instant,
+        previous: Instant,
+        samples: Vec<f64>,
+    }
+
+    pub(super) fn frame() {
+        static ON: OnceLock<bool> = OnceLock::new();
+        if !*ON.get_or_init(|| std::env::var_os("LARP_TITLE_FRAME_STATS").as_deref() == Some("1".as_ref())) {
+            return;
+        }
+        static WINDOW: Mutex<Option<Window>> = Mutex::new(None);
+        let mut guard = WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let Some(window) = guard.as_mut() else {
+            *guard = Some(Window { begin: now, previous: now, samples: Vec::with_capacity(2048) });
+            return;
+        };
+        window.samples.push((now - window.previous).as_secs_f64() * 1000.0);
+        window.previous = now;
+        let elapsed = now - window.begin;
+        if elapsed < Duration::from_secs(60) { return; }
+        window.begin = now;
+        let mut samples = std::mem::replace(&mut window.samples, Vec::with_capacity(2048));
+        drop(guard);
+        let frames = samples.len();
+        let [p50, p95, p99, worst, low1, low01] = summary(&mut samples);
+        tracing::info!(frames, elapsed_s = elapsed.as_secs_f64(), fps = frames as f64 / elapsed.as_secs_f64(),
+            p50_ms = p50, p95_ms = p95, p99_ms = p99, worst_ms = worst,
+            low_1_fps = low1, low_0_1_fps = low01, "title present interval");
+    }
+
+    fn summary(samples: &mut [f64]) -> [f64; 6] {
+        samples.sort_unstable_by(f64::total_cmp);
+        let n = samples.len();
+        let percentile = |p: usize| samples[(n * p).div_ceil(100) - 1];
+        let low = |divisor| {
+            let k = n.div_ceil(divisor);
+            1000.0 * k as f64 / samples[n - k..].iter().sum::<f64>()
+        };
+        [percentile(50), percentile(95), percentile(99), samples[n - 1], low(100), low(1000)]
+    }
+
+    #[test]
+    fn slow_frames_affect_tail_means_and_ranks_separately() {
+        let mut times = vec![20.0; 1000];
+        times[0] = 200.0;
+        assert_eq!(summary(&mut times), [20.0, 20.0, 20.0, 200.0, 10000.0 / 380.0, 5.0]);
+    }
+}
+
 mod sampler {
     use std::collections::VecDeque;
     use std::sync::{Mutex, MutexGuard};
@@ -269,6 +326,7 @@ mod sampler {
     /// One of the title's frames reached the host's present (on either
     /// path).
     pub(crate) fn frame() {
+        super::capture::frame();
         super::poll_key();
         let size = Size::of(toggles());
         if size == Size::Off {
