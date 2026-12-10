@@ -1,8 +1,10 @@
-# VYRE v0.1.0-alpha — OMEN RTX 5050 Launcher & Tooling Notes
+# VYRE v0.2.0 experimental — OMEN RTX 5050 Launcher & Tooling Notes
 
 > Independent optimization fork (`JITHINDSK1/VYRE`) based on [LarpCity](https://github.com/larpcity/larp) v1.3.0.
 
 The installed launcher reads user settings from the F10 menu and persisted INI files (`settings.ini` and `menu_style.ini`) without forcing graphics overrides on startup.
+
+For the current driving measurements, code changes, cache behavior, validation commands and v0.1 rollback, see the [driving benchmark handoff](HANDOFF.md). Use `Play-Optimized.cmd -Measure` for performance acceptance. Add `-GpuTimings` only for a separate diagnostic pass. Use `-WideShaderMath` to isolate native half arithmetic on the same executable.
 
 ## Launchers & Scripts
 

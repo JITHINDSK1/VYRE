@@ -1,6 +1,92 @@
-# LarpCity v1.3.0 — maintainer handoff, December 10, 2026
+# VYRE v0.2.0 experimental — driving benchmark handoff
 
-## Start here
+## Current build and acceptance
+
+Base `6d27b65` (VYRE v0.1.0-alpha); candidate `96d4def`, branch `experiment/vyre-v0.2-driving`. The executable at the start of this experiment had SHA-256 `BFE8C80C5375B31A592A8E1A9F8F655B5138CC2BEB95D5932206312E2087123F`. Its verified rollback files are under `backups/vyre-v0.1.0-before-v0.2/`. Use this directory to return to v0.1.0. The December 10 morning backup described below is an older binary.
+
+The driving floor is 21 genuine FPS (47.619 ms/frame). Ordinary walking requires 30 FPS (33.333 ms/frame). Keep DLSS Quality, full textures, the user's F10 settings and FG off for measurement. Qualify with the compiler idle and GPU timestamps disabled. Build and tests alone cannot qualify this candidate.
+
+### Resume checkpoint — read before replacing the active build
+
+**Completed.** Source changes are committed on the candidate branch. The release-mode shader suite passed 87 tests (4 ignored). The GPU library suite passed 470 tests (35 ignored by default). Three normally ignored tests were run explicitly and passed on this machine: the D3D12 two-heap rebind, cached texture layout versus the driver, and hardware readback ranges including guest-address reuse. The first two are recorded in `.build-tools/v02-device.log`, the third in `.build-tools/v02-readback.log`. Shader and GPU library logs are `.build-tools/v02-shader.log` and `.build-tools/v02-gpu.log`. The launcher passed PowerShell syntax validation. There are no known outstanding compilation errors.
+
+**In progress at checkpoint.** The final two-job release build was started after the passing tests. Its transcript is `.build-tools/v02-release.log`. An older executable can exist at the same target path while linking. Require a successful exit, the final Cargo completion line and a v0.2 version smoke test before deployment.
+
+**Deployment hold.** The installation is still running v0.1.0 when launched. The owner explicitly requested time to run the original with `-Measure` and FG off. Keep `bin/larp.exe` and `bin/launch-optimized.ps1` untouched until the original capture is complete and the game is closed. The new executable's build location is `source-v1.3.0/target/release/larp.exe`; the matching PDB is beside it. Deploy the executable plus `source-v1.3.0/tools/omen8gb/launch-optimized.ps1` to `bin/`. Keep the existing top-level CMD. Verify the installed hashes against the build artifacts. The shader and texture caches and the data directory are outside the deployment.
+
+**Pending / unverified.** There is no matched FG-off unprofiled v0.1 versus v0.2 route pair, candidate gameplay result, visual sign-off, or proven FPS gain. The full workspace/all-features matrix has not been run. The profiled baseline below missed the target. Record the two benchmark filenames and the owner's start/end times before comparing. Keep any run that overlaps compilation separate. Do not advance to wider shader or scheduler experiments before this comparison.
+
+| Commit | Modified files relative to the source checkout |
+|---|---|
+| `1a5f2ad` | `crates/larp-gpu/src/{host.rs,pipeline/manifest.rs,shader_cache.rs}`, `crates/larp-shader/src/lib.rs`, `crates/larp-shader/src/emit/{bitcode.rs,bitcode/opt.rs,buffer_tests.rs,lower.rs,mod.rs,shader.rs}`, `docs/environment-variables.md` |
+| `e33be6d` | `crates/larp-gpu/src/texevents.rs` |
+| `654d8e5` | `crates/larp-gpu/src/host.rs` |
+| `96d4def` | `apps/larp/src/{header.rs,main.rs}`, `crates/larp-gpu/src/host.rs`, `tools/omen8gb/launch-optimized.ps1` |
+| Handoff and launcher documentation | `tools/omen8gb/{HANDOFF.md,README.md}` |
+
+**Exact resume commands.** In PowerShell from the installation root, first check the transcripts. Repeat a build or test only if missing, failed, or affected by subsequent code changes. Keep at most one Cargo command running.
+
+```powershell
+Get-Content .build-tools/v02-release.log -Tail 6
+Get-Process larp,cargo,rustc -ErrorAction SilentlyContinue
+$root = (Get-Location).Path
+$env:RUSTUP_HOME = Join-Path $root '.build-tools/rustup'
+$env:CARGO_HOME = Join-Path $root '.build-tools/cargo'
+$env:PATH = (Join-Path $env:CARGO_HOME 'bin') + ';' + $env:PATH
+$env:LARP_DXC_JOBS = '1'
+$env:RUST_TEST_THREADS = '2'
+Set-Location source-v1.3.0
+git status --short --branch
+git log --oneline 6d27b65..HEAD
+cargo test --release --locked --offline -j 2 -p larp-shader --features host --lib
+cargo test --release --locked --offline -j 2 -p larp-gpu --lib
+cargo test --release --locked --offline -j 2 -p larp-gpu --lib -- --ignored --exact draw::every_rebound_stride_table_lives_until_the_list_is_released texheap::repeated_texture_layouts_match_the_driver copyback::readbacks::tests::readback_write_ranges_on_hardware --test-threads=1
+cargo build --release --locked --offline -j 2 -p larp
+.\target\release\larp.exe --version
+Get-FileHash .\target\release\larp.exe
+```
+
+### Driving evidence on v0.1.0
+
+Source: `logs/optimized-20261210-190430-743.err.log`. FG went off at **19:06:27 IST** and stayed off through the final reports at 19:08:34. This yields about 127 seconds of FG-off telemetry. The archive has no driving markers. The complete 19:06:45.616–19:07:47.376 interval lies inside that span. The other two minute reports include startup, loading or FG changes. DLSS reported 1280×720 to 1920×1080, preset M. Eight render workers were active and the layer logged async compute off.
+
+| FG-off measure | Result |
+|---|---:|
+| Genuine title rate | 919 frames / 61.760 s = 14.88 FPS |
+| Mean / median / p95 / p99 / worst | 67.20 / 64.63 / 91.89 / 109.54 / 144.28 ms |
+| 1% / 0.1% low | 8.17 / 6.93 FPS |
+| Marked graphics execution / gaps between lists | 50.14 / 16.95 ms per frame |
+| No submission sent yet / sent behind a copy wait | 13.92 / 1.60 ms per frame, both inside the gaps |
+| Six-color-target + depth / three-color-target + depth at 720p | 13.99 / 3.15 ms per frame |
+| Compute dispatches `a53a7977fe762268` / `2fe078146e7045ff` on the graphics queue | 1.82 / 1.53 ms per frame |
+| DLSS / ray-tracing structure builds | 2.54 / 0.76 ms per frame |
+| Host preparation / time inside title ExecuteCommandLists | 12.99 / 16.32 ms per frame |
+| Small buffers, heap uploads and sparse work / texture preparation / deferred steps | 6.48 / 5.10 / 1.27 ms per frame |
+| Instrumented timestamp readback gap estimate | 0.95 ms per frame, part of the gaps |
+
+The queue means weight twelve approximately five-second reports by their frame counts (919 total). Graphics execution plus its gaps explains about 67.09 ms of 67.20 ms/frame. The CPU stages, driver calls and GPU timestamps overlap. The unsent bucket identifies a producer-side shortage. Separating simulation, recording threads and the driver within it requires CPU sampled stacks. A six-target draw group is a render-target signature, not proof of a particular shader or lighting effect. The separate compute queue recorded zero work. Ray-tracing build time excludes effects that trace rays inside shaders.
+
+The fed heap averaged about 7,156 copy commands and 32.36 MB per frame. The pager refused 6,068,675 attempts for budget and zero for arena room. It spent 2.56 aggregate worker-seconds in commit/decommit, 35.8 ms in storage-overlap queries, and 0.242 ms acquiring the sampled lock across 6,025 samples. These counts do not measure unique assets. At minute three DXGI reported 6,118/7,142 MiB local and 938 MiB shared. During load, system commit headroom briefly reached 1,118 MiB. This capture does not establish sustained VRAM eviction or pager-lock contention. The recorded host GPU wait rounded to 0.0 ms even as the GPU executed about 50 ms/frame.
+
+### v0.2 changelog
+
+- `1a5f2ad` backports the guarded half-precision shader path. Only supported guest half operations use native hardware half arithmetic. Software adapters and incapable devices keep the existing lowering. Conversion and multiply-add edge cases retain their tested rounding. The launcher enables the candidate path, and `-WideShaderMath` selects the old lowering on the same executable for isolation. The existing NVIDIA foliage workaround remains. [Upstream implementation](https://github.com/larpcity/larp/pull/3600)
+- `e33be6d` avoids repeated texture-slot tree lookups and updates repeated placements in place under the registry lock. Address-ordered lookups retain the ordered map. [Upstream streaming work](https://github.com/larpcity/larp/pull/4495)
+- `654d8e5` enqueues and signals independent buffer DMA before CPU texture preparation. Readback-object uploads remain on the graphics queue after mip/texture work. Sparse tile dependencies and the consumer fence stay in place. This can overlap part of the measured 1.60 ms copy-related gap. It does not remove the whole 13.92 ms unsent gap. [Queue ordering change](https://github.com/larpcity/larp/pull/2253)
+- `96d4def` makes the candidate identifiable and adds exact counts of present intervals exceeding the 21 and 30 FPS budgets to `-Measure`. Shader translations use a changed content key. Old files stay available and native-half and wide modes warm independently. Time the second traversal after pipelines settle.
+
+### Next measurement and rollback
+
+1. Run `.\Play-Optimized.cmd -Measure` from the installation directory. Start with FG off. Warm the same route, note local clock times, and drive for 150 s. A separate 150 s walking segment tests the 30 FPS requirement. Keep weather, traffic, camera, resolution, power mode and F10 settings comparable. Give the owner the exact measured misses and p99 from full windows inside each scene. Repeated runs are needed for scene variability. One trace cannot certify every possible route.
+2. If the candidate misses, compare a separate `-Measure -GpuTimings` capture of the same stretch to the table. If the unsent gap dominates, use an elevated `wpr -start CPU -start GPU -filemode`, drive one minute, then `wpr -stop "$PWD\logs\v02-drive.etl"`. Inspect readiness and stacks of render/submit threads in WPA. If active GPU time still exceeds budget, collect per-shader timings before changing visible effects. Bandwidth, occupancy and register pressure require hardware counters. Capture timings alone cannot choose a universally optimal worker count.
+3. To roll back with the game closed, copy `larp.exe` and `launch-optimized.ps1` from `backups/vyre-v0.1.0-before-v0.2/` to `bin/`. The top-level `Play-Optimized.cmd` is also backed up. Verify the v0.1 hash above. No INI, save, cache or game file restoration is required.
+
+### Other upstream candidates
+
+The current stable upstream release was v1.3.0 at inspection. #3458 spans root signatures, binding lifetimes and shader generation, and its review includes fixes beyond the PR head. #1509 concerns raw loads and provable clamps; #3758 changes CFGs and translation identity. This target-group capture lacks per-shader data to justify stacking them. #1959 changes submission threading and hazards across lists; the fork already signals copies before final submission. #1485 concerns global-barrier deduplication and has no isolated benefit measured here. #1466 describes copy-queue wait attribution. #2634 and #5071 address different reset/lifetime problems. #4651 is an Intel Arc bug report. #4684 changes residency priority; the existing fork already assigns priorities, and this capture did not prove paging. GPU scatter #2883 was expressly disabled upstream on native Windows after a regression. [Root SRVs](https://github.com/larpcity/larp/pull/3458) · [Raw loads](https://github.com/larpcity/larp/pull/1509) · [CFG](https://github.com/larpcity/larp/pull/3758) · [Queue worker](https://github.com/larpcity/larp/pull/1959) · [Barriers](https://github.com/larpcity/larp/pull/1485) · [Copy waits](https://github.com/larpcity/larp/issues/1466) · [Alias heaps](https://github.com/larpcity/larp/pull/2634) · [GPU-owned spans](https://github.com/larpcity/larp/pull/5071) · [Arc issue](https://github.com/larpcity/larp/issues/4651) · [Residency](https://github.com/larpcity/larp/pull/4684) · [GPU scatter](https://github.com/larpcity/larp/pull/2883)
+
+## Archived v0.1 engineering notes
+
 
 The owner wants one playable `Play-Optimized.cmd`, full Series S detail, DLSS Quality and persistent, user-controlled F10 settings. Frame generation is available for play. Disable it in F10 for measurements. The acceptance targets are 30–40 genuine FPS indoors, 25+ in light outdoor scenes and 20+ through demanding drives. Visual correctness, input response and frame-time tails are acceptance criteria. The new build still needs a matched gameplay run.
 
