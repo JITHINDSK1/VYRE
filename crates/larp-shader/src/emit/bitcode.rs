@@ -1113,7 +1113,9 @@ impl Module {
     ///   (93), and zero non-x `threadIdInGroup` (95).
     /// - Exactly one `dx.op.setMeshOutputCounts` (168) call, in entry block `0`, with constant
     ///   vertex and primitive counts.
-    /// - At least one reachable `Term::Ret`.
+    /// - At least one reachable `Term::Ret`, and only one if the shader reads
+    ///   `waveReadLaneFirst` (an early return could start a lane's next pass before the
+    ///   others leave this one).
     ///
     /// Returns `true` iff the module was transformed; otherwise leaves `self` untouched.
     pub(crate) fn fold_mesh_wave32(&mut self, passes: u32, i32t: Ty) -> bool {
@@ -1142,6 +1144,7 @@ impl Module {
         let mut counts_inst: Option<u32> = None;
         let mut tid_insts: HashSet<u32> = HashSet::new();
         let mut ret_count = 0usize;
+        let mut reads_first_lane = false;
 
         for b in (0..old_n).filter(|&b| reached[b]) {
             if matches!(self.blocks[b].term, Some(Term::Ret)) {
@@ -1171,6 +1174,7 @@ impl Module {
                         {
                             return false;
                         }
+                        reads_first_lane |= code == Some(118);
                         // Strict Effect::Writes whitelist: only standard mesh output intrinsics
                         // (setMeshOutputCounts, emitIndices, storeVertexOutput*, storePrimitiveOutput*)
                         // are permitted; rejects allocateRayQuery (178), rayQuery_* (179/180/182),
@@ -1218,6 +1222,13 @@ impl Module {
             return false;
         };
         if ret_count == 0 || tid_insts.is_empty() {
+            return false;
+        }
+        // A lane that returns early would branch to the latch and could start its next pass
+        // while the others are still in this one; D3D12 does not promise they reconverge
+        // first, so a later `waveReadLaneFirst` could take a lane of the next pass. None of
+        // the folded programs seen in-game return early, so refusing the pair costs nothing.
+        if reads_first_lane && ret_count > 1 {
             return false;
         }
 
@@ -1348,6 +1359,96 @@ impl Module {
             }
         }
         true
+    }
+
+    /// Test-only: runs the module as one lane whose `flattenedThreadIdInGroup` (and
+    /// `threadIdInGroup`) is `lane`, over its integer ops and branches, and gives the index
+    /// operand of every `emitIndices` (169) and `storeVertexOutput` (171) call it reaches,
+    /// in order, as `(opcode, index)`. Other calls give 0; floats are not modelled.
+    #[cfg(test)]
+    pub(crate) fn mesh_rows_of_lane(&self, lane: i64) -> Vec<(i64, i64)> {
+        let mut vals: HashMap<u32, i64> = HashMap::new();
+        let get = |vals: &HashMap<u32, i64>, v: V| match v {
+            V::Inst(i) => vals.get(&i).copied().unwrap_or(0),
+            _ => self.int_value(v).unwrap_or(0),
+        };
+        let mut out = Vec::new();
+        let (mut b, mut prev) = (0usize, usize::MAX);
+        for _ in 0..100_000 {
+            let incoming: Vec<(u32, i64)> = self.blocks[b]
+                .phis
+                .iter()
+                .map(|&p| {
+                    let Op::Phi(inc) = &self.insts[p as usize].op else { unreachable!() };
+                    let v = inc.iter().find(|(_, from)| *from == prev).map(|&(v, _)| v);
+                    (p, v.map_or(0, |v| get(&vals, v)))
+                })
+                .collect();
+            vals.extend(incoming);
+            for &i in &self.blocks[b].body {
+                let x = match &self.insts[i as usize].op {
+                    Op::Bin(op, l, r) => {
+                        let (l, r) = (get(&vals, *l) as u32, get(&vals, *r) as u32);
+                        i64::from(match op {
+                            Bin::Add => l.wrapping_add(r),
+                            Bin::Sub => l.wrapping_sub(r),
+                            Bin::Mul => l.wrapping_mul(r),
+                            Bin::Shl => l.wrapping_shl(r),
+                            Bin::LShr => l.wrapping_shr(r),
+                            Bin::And => l & r,
+                            Bin::Or => l | r,
+                            Bin::Xor => l ^ r,
+                            _ => 0,
+                        })
+                    }
+                    Op::Cmp(p, l, r) => {
+                        let (l, r) = (get(&vals, *l) as u32, get(&vals, *r) as u32);
+                        i64::from(match *p {
+                            pred::EQ => l == r,
+                            pred::NE => l != r,
+                            pred::IUGT => l > r,
+                            pred::IUGE => l >= r,
+                            pred::IULT => l < r,
+                            pred::IULE => l <= r,
+                            pred::SGT => (l as i32) > (r as i32),
+                            pred::SGE => (l as i32) >= (r as i32),
+                            pred::SLT => (l as i32) < (r as i32),
+                            pred::SLE => (l as i32) <= (r as i32),
+                            _ => false,
+                        })
+                    }
+                    Op::Select(c, t, f) => get(&vals, if get(&vals, *c) != 0 { *t } else { *f }),
+                    Op::Cast(_, v) => get(&vals, *v),
+                    Op::Call(_, args) => match args.first().and_then(|&a| self.int_value(a)) {
+                        Some(95 | 96) => lane,
+                        Some(code @ 169) => {
+                            out.push((code, get(&vals, args[1])));
+                            0
+                        }
+                        Some(code @ 171) => {
+                            out.push((code, get(&vals, *args.last().unwrap())));
+                            0
+                        }
+                        _ => 0,
+                    },
+                    _ => 0,
+                };
+                vals.insert(i, x);
+            }
+            prev = b;
+            b = match self.blocks[b].term {
+                Some(Term::Br(t)) => t,
+                Some(Term::CondBr(c, t, f)) => {
+                    if get(&vals, c) != 0 {
+                        t
+                    } else {
+                        f
+                    }
+                }
+                Some(Term::Ret) | None => return out,
+            };
+        }
+        panic!("lane {lane} did not return");
     }
 
     /// Test-only counts for mesh LocalSize=32 folding verification:

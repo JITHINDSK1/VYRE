@@ -814,7 +814,8 @@ impl Shader {
     /// `waveReadLaneFirst`, no memory writes) runs as one wave of 32 that
     /// takes the lanes 32 at a time ([`super::bitcode::Module::fold_mesh_wave32`]),
     /// each pass the lanes one wave of the group had. A group then holds one
-    /// wave, not four: on an RTX 4080 at the marina, -0.3 ms a frame.
+    /// wave, not four: on an RTX 4080 at the marina, -0.8 ms a frame on main
+    /// (-0.3 ms with other open performance changes applied).
     pub(crate) fn try_fold_mesh_wave32(&mut self) -> bool {
         if !super::host_uses_wave32() {
             return false;
@@ -837,6 +838,8 @@ impl Shader {
         let passes = threads / 32;
         if self.m.fold_mesh_wave32(passes, self.t.i32) {
             self.threads = Some([32, 1, 1]);
+            #[cfg(test)]
+            MESH_FOLDS.set(MESH_FOLDS.get() + 1);
             true
         } else {
             false
@@ -1415,6 +1418,12 @@ pub(crate) fn recording<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// How many mesh shaders [`Shader::try_fold_mesh_wave32`] folded on this thread, for tests.
+    pub(crate) static MESH_FOLDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 mod mesh_fold_tests {
     use super::*;
     use super::super::bitcode::Term;
@@ -1479,9 +1488,42 @@ mod mesh_fold_tests {
                 s.op(b, "rawBufferStore.i32", Attr::NoUnwind, void, 140, &[uav, zero, undef, tid, undef, undef, undef, mask, align]);
             }
             let z = s.m.i32(0);
+            let zero_f = s.m.f32(0);
+            for col in 0..4u8 {
+                let col = s.m.i8(col);
+                let args = [z, z, col, zero_f, tid];
+                s.op(b, "storeVertexOutput.f32", Attr::NoUnwind, void, 171, &args);
+            }
             s.op(b, "emitIndices", Attr::NoUnwind, void, 169, &[tid, z, z, z]);
             s.m.terminate(b, Term::Ret);
             s
+        };
+        // Every row the 32 lanes write over their passes: each of the 128 exactly once,
+        // as the vertex of its SV_Position and as its primitive.
+        let rows_written = |s: &Shader| {
+            let mut vertices = Vec::new();
+            let mut primitives = Vec::new();
+            for lane in 0..32 {
+                for (code, row) in s.m.mesh_rows_of_lane(lane) {
+                    if code == 171 {
+                        vertices.push(row);
+                    } else {
+                        primitives.push(row);
+                    }
+                }
+            }
+            vertices.sort_unstable();
+            vertices.dedup();
+            primitives.sort_unstable();
+            (vertices, primitives)
+        };
+        let validate = |dxil: Vec<u8>, what: &str| {
+            use super::super::validator::Validator;
+            if let Ok(mut v) = Validator::load(Validator::default_path().as_deref()) {
+                let mut copy = dxil;
+                v.validate(&mut copy)
+                    .unwrap_or_else(|e| panic!("{what}: DXIL validation failed: {e:?}"));
+            }
         };
 
         // 1. Waves of 64 (AMD): left as it is.
@@ -1500,8 +1542,47 @@ mod mesh_fold_tests {
             assert_eq!((counts_b0, counts_all), (1, 1), "setMeshOutputCounts once, in block 0");
             assert_eq!(flat_calls, 1, "flattenedThreadIdInGroup once, in block 0");
             assert!(reached >= 4, "entry, loop header, body, latch, exit");
-            assert!(!s.finish().is_empty());
+            let (vertices, primitives) = rows_written(&s);
+            let all: Vec<i64> = (0..128).collect();
+            assert_eq!(vertices, all, "{rows} rows: each pass writes its own 32 vertices");
+            assert_eq!(primitives, all, "{rows} rows: each primitive exactly once");
+            let dxil = s.finish();
+            assert!(!dxil.is_empty());
+            validate(dxil, "folded");
         }
+
+        // The control: unfolded, one lane writes only its own row.
+        let unfolded = make_mesh(1, false, false, false, false);
+        let five = vec![(171, 5), (171, 5), (171, 5), (171, 5), (169, 5)];
+        assert_eq!(unfolded.m.mesh_rows_of_lane(5), five);
+        validate(unfolded.finish(), "unfolded");
+
+        // An early return beside waveReadLaneFirst: refused (the returning lane could start
+        // its next pass before the others reconverge). Without waveReadLaneFirst it folds.
+        let early_return = |read_first: bool| {
+            let mut s = make_mesh(1, false, false, false, false);
+            let i32t = s.t.i32;
+            let entry = s.entry;
+            let tid = s.op(entry, "flattenedThreadIdInGroup.i32", Attr::ReadNone, i32t, 96, &[]);
+            if read_first {
+                let _ = s.op(entry, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[tid]);
+            }
+            // entry: if tid < 64 { early: ret } else { rest: ret }
+            assert!(matches!(s.m.term(entry), Some(Term::Ret)), "the fixture ends in Ret");
+            let rest = s.m.new_block();
+            let early = s.m.new_block();
+            let k64 = s.m.i32(64);
+            let low = s.m.cmp(entry, super::super::bitcode::pred::IULT, tid, k64);
+            s.m.terminate(entry, Term::CondBr(low, early, rest));
+            s.m.terminate(early, Term::Ret);
+            s.m.terminate(rest, Term::Ret);
+            s
+        };
+        let mut refused = early_return(true);
+        assert!(!refused.try_fold_mesh_wave32(), "early return + waveReadLaneFirst: no fold");
+        assert_eq!(refused.threads, Some([128, 1, 1]));
+        let mut folds = early_return(false);
+        assert!(folds.try_fold_mesh_wave32(), "an early return alone still folds");
 
         // 3. Never folded: LDS, barrier, quad ops, UAV stores,
         //    stateful RayQuery intrinsics, and WaveSize(64) declarations must all be rejected.
