@@ -2015,6 +2015,9 @@ struct CardClock {
     /// The host's own fence per host queue ([`Host::fences`]), which a
     /// queue's wait for the other names.
     host: [ID3D12Fence; 2],
+    /// Whether `card_clock_held` watcher threads are active (only needed when
+    /// `diagnostics` feature or `tracing::Level::DEBUG` is enabled).
+    held_watched: bool,
     state: Mutex<ClockState>,
     /// Per queue: a signal was sent.
     sent: [std::sync::Condvar; 2],
@@ -2140,7 +2143,9 @@ fn card_clock_watch(clock: &'static CardClock, queue: usize) {
         if state.sent[queue] == target && state.idle[queue].is_none() {
             let now = std::time::Instant::now();
             state.idle[queue] = Some(now);
-            clock_both(&mut state);
+            if clock.held_watched {
+                clock_both(&mut state);
+            }
             if state.idle[other].is_some() {
                 state.none = Some((now, worked()));
             }
@@ -4701,12 +4706,18 @@ void main(uint3 group : SV_GroupID, uint t : SV_GroupIndex) {
     h ^= h >> 16;
     part[t] = h;
     GroupMemoryBarrierWithGroupSync();
+    if (t < 32u) part[t] += part[t + 32u];
+    GroupMemoryBarrierWithGroupSync();
+    if (t < 16u) part[t] += part[t + 16u];
+    GroupMemoryBarrierWithGroupSync();
+    if (t < 8u) part[t] += part[t + 8u];
+    GroupMemoryBarrierWithGroupSync();
+    if (t < 4u) part[t] += part[t + 4u];
+    GroupMemoryBarrierWithGroupSync();
+    if (t < 2u) part[t] += part[t + 2u];
+    GroupMemoryBarrierWithGroupSync();
     if (t != 0u || group.x >= pieces) return;
-    uint4 all = uint4(0u, 0u, 0u, 0u);
-    [loop]
-    for (uint i = 0u; i < 64u; i++) {
-        all += part[i];
-    }
+    uint4 all = part[0] + part[1];
     uint hw = piece * 4u;
     if (compare != 0u) {
         uint4 old = uint4(hashes[hw], hashes[hw + 1u], hashes[hw + 2u], hashes[hw + 3u]);
@@ -8146,9 +8157,11 @@ impl Host {
                 // SAFETY: plain fences on our device.
                 let fence = || unsafe { self.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.ok();
                 let now = std::time::Instant::now();
+                let held_watched = cfg!(feature = "diagnostics") || tracing::enabled!(tracing::Level::DEBUG);
                 Some(CardClock {
                     fences: [fence()?, fence()?],
                     host: self.fences.clone(),
+                    held_watched,
                     state: Mutex::new(ClockState {
                         sent: [0; 2],
                         idle: [Some(now); 2],
@@ -8168,9 +8181,11 @@ impl Host {
                 if let Err(e) = std::thread::Builder::new().name(name).spawn(move || card_clock_watch(clock, queue)) {
                     tracing::warn!(error = %e, "card's clock: no thread; its idle times stay 0");
                 }
-                let name = format!("larp-card-clock-{}-held", crate::queues::name(queue));
-                if let Err(e) = std::thread::Builder::new().name(name).spawn(move || card_clock_held(clock, queue)) {
-                    tracing::warn!(error = %e, "card's clock: no thread; its held times stay 0");
+                if clock.held_watched {
+                    let name = format!("larp-card-clock-{}-held", crate::queues::name(queue));
+                    if let Err(e) = std::thread::Builder::new().name(name).spawn(move || card_clock_held(clock, queue)) {
+                        tracing::warn!(error = %e, "card's clock: no thread; its held times stay 0");
+                    }
                 }
             }
         });
@@ -8357,10 +8372,10 @@ impl Host {
         // with the list until this one has).
         let sent = unsafe {
             (|| -> windows::core::Result<()> {
-                list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
-                    Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                    ..Default::default()
-                }]);
+                crate::barriers::record_uav_barriers_for_shadows(
+                    &list,
+                    owned.iter().map(|send| send.copy.as_ref()),
+                );
                 for send in &owned {
                     list.CopyBufferRegion(&send.copy.buffer, 0, &send.upload, send.offset, send.len);
                 }
@@ -8437,7 +8452,10 @@ impl Host {
         let sent = unsafe {
             (|| -> windows::core::Result<()> {
                 // What shaders of submissions before wrote, first.
-                list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() }]);
+                crate::barriers::record_uav_barriers_for_shadows(
+                    &list,
+                    owned.iter().map(|send| send.copy.as_ref()),
+                );
                 // In the order they were made: a later one holds later bytes.
                 for send in &owned {
                     list.CopyBufferRegion(&send.copy.buffer, 0, &send.upload, send.offset, send.len);
@@ -9040,19 +9058,19 @@ impl Host {
         }
     }
 
-    /// Ahead of submission `number`'s lists: the uploads of
-    /// `crate::texevents` into title texture objects' host copies (the
-    /// video planes). One list takes each texture from the layouts the
-    /// lists submitted so far left it in to the copy destination layout
-    /// where those do not hold a copy's write (`crate::barriers::bracket`),
-    /// copies every upload in event order, and takes it back.
-    fn object_send(&self, number: u64) {
-        let _zone = larp_tracy::zone!("object_send");
+    /// Takes pending title texture object uploads (`crate::texevents`) and
+    /// captures their pre-submission layout bracket barriers before this
+    /// submission's `HostList::layouts_submitted()` advances `HostTexture`
+    /// layouts.
+    fn prepare_object_send() -> Option<(
+        Vec<crate::texevents::ObjectUpload>,
+        Vec<crate::barriers::Texture>,
+        Vec<crate::barriers::Texture>,
+    )> {
         let uploads = crate::texevents::take_objects();
         if uploads.is_empty() {
-            return;
+            return None;
         }
-        self.graphics_send(crate::queues::SEND_OBJECT_TEXTURES, |t| uploads.iter().any(|u| t.textures.contains_key(&(std::sync::Arc::as_ptr(&u.host) as usize))));
         // Each texture is taken once to the copy layout and once out of it.
         let mut seen = std::collections::BTreeSet::new();
         let mut to_copy = Vec::new();
@@ -9065,6 +9083,35 @@ impl Host {
             to_copy.extend(there);
             back.extend(from);
         }
+        Some((uploads, to_copy, back))
+    }
+
+    /// Ahead of submission `number`'s lists: the uploads of
+    /// `crate::texevents` into title texture objects' host copies (the
+    /// video planes). One list takes each texture from the layouts the
+    /// lists submitted so far left it in to the copy destination layout
+    /// where those do not hold a copy's write (`crate::barriers::bracket`),
+    /// copies every upload in event order, and takes it back.
+    #[allow(dead_code)]
+    fn object_send(&self, number: u64) {
+        if let Some(prepared) = Self::prepare_object_send() {
+            self.send_object_uploads(number, prepared);
+        }
+    }
+
+    /// Records and executes prepared title texture object uploads on the
+    /// graphics queue ahead of submission `number`'s lists.
+    fn send_object_uploads(
+        &self,
+        number: u64,
+        (uploads, to_copy, back): (
+            Vec<crate::texevents::ObjectUpload>,
+            Vec<crate::barriers::Texture>,
+            Vec<crate::barriers::Texture>,
+        ),
+    ) {
+        let _zone = larp_tracy::zone!("object_send");
+        self.graphics_send(crate::queues::SEND_OBJECT_TEXTURES, |t| uploads.iter().any(|u| t.textures.contains_key(&(std::sync::Arc::as_ptr(&u.host) as usize))));
         let Some((lease, list)) = self.small_list() else {
             fail(format_args!("no host list for the texture events' uploads into texture objects"));
         };
@@ -9106,9 +9153,16 @@ impl Host {
         keep_small(number, (lease, list), Vec::new());
         self.card_sent(crate::queues::GRAPHICS);
         // Until this submission has finished (it is counted started).
+        let mut retired_uploads: Vec<ID3D12Resource> = Vec::with_capacity(uploads.len());
+        let mut retired_bytes: usize = 0;
         for u in uploads {
-            retire(u.buffer);
+            // SAFETY: live D3D12 upload buffer resource.
+            retired_bytes = retired_bytes.saturating_add(unsafe { u.buffer.GetDesc().Width } as usize);
+            retired_uploads.push(u.buffer);
             retire(u.host);
+        }
+        if !retired_uploads.is_empty() {
+            retire_release(retired_bytes, retired_uploads);
         }
     }
 
@@ -9130,7 +9184,9 @@ impl Host {
                 CARD_CLOCK_US[0].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
                 CARD_CLOCK_US[1].fetch_add(worked().saturating_sub(worked_then), Ordering::Relaxed);
             }
-            clock_both(&mut state);
+            if clock.held_watched {
+                clock_both(&mut state);
+            }
         }
         drop(state);
         clock.sent[queue].notify_one();
@@ -9154,7 +9210,7 @@ impl Host {
     }
 
     fn make_card_work(&self) -> windows::core::Result<CardWork> {
-        use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+        use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
         use windows::Win32::Graphics::Direct3D::ID3DBlob;
         let mut code: Option<ID3DBlob> = None;
         let mut errors: Option<ID3DBlob> = None;
@@ -9170,7 +9226,7 @@ impl Host {
                 None,
                 windows::core::s!("main"),
                 windows::core::s!("cs_5_1"),
-                0,
+                D3DCOMPILE_OPTIMIZATION_LEVEL3,
                 0,
                 &mut code,
                 Some(&mut errors),
@@ -9225,7 +9281,7 @@ impl Host {
     /// [`CardInflight`] for `results` bytes of the compare's results; `None`
     /// (and the old fetch) if the shader or the memory cannot be had.
     fn make_card_inflight(&self, results: u64) -> Option<CardInflight> {
-        use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+        use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
         use windows::Win32::Graphics::Direct3D::ID3DBlob;
         let made = (|| -> windows::core::Result<CardInflight> {
             let mut code: Option<ID3DBlob> = None;
@@ -9240,7 +9296,7 @@ impl Host {
                     None,
                     windows::core::s!("main"),
                     windows::core::s!("cs_5_1"),
-                    0,
+                    D3DCOMPILE_OPTIMIZATION_LEVEL3,
                     0,
                     &mut code,
                     None,
@@ -9581,15 +9637,10 @@ impl Host {
                     list.Reset(allocator, None)?;
                     crate::cardzones::layer(list, false, "layer: compare of card copies");
                     // What the submission's shaders wrote, first.
-                    list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
-                        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
-                        Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                            UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
-                                pResource: std::mem::ManuallyDrop::new(None),
-                            }),
-                        },
-                    }]);
+                    crate::barriers::record_uav_barriers_for_shadows(
+                        list,
+                        plan.ranges.iter().filter(|r| r.compared).map(|r| r.shadow.as_ref()),
+                    );
                     list.SetComputeRootSignature(&work.root);
                     list.SetPipelineState(&work.pso);
                     list.SetComputeRootUnorderedAccessView(3, work.differs.0.GetGPUVirtualAddress());
@@ -9609,15 +9660,7 @@ impl Host {
                     // every compare of the list, the pieces they flagged go
                     // to slots in the PC's memory.
                     if flown && let Some(inflight) = &work.inflight {
-                        list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
-                            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                            Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
-                            Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                                UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
-                                    pResource: std::mem::ManuallyDrop::new(None),
-                                }),
-                            },
-                        }]);
+                        list.ResourceBarrier(&[uav_barrier_for(&work.differs.0)]);
                         list.SetComputeRootSignature(&inflight.root);
                         list.SetPipelineState(&inflight.pso);
                         list.SetComputeRootUnorderedAccessView(2, work.differs.0.GetGPUVirtualAddress());
@@ -10422,7 +10465,9 @@ impl Host {
         crate::cardzones::behind(queue, crate::cardzones::WAIT_OTHER);
         // For the card's clock: the queue stands at this wait once what
         // was sent to it so far has run, until the other reaches `value`.
-        if let Some(clock) = self.card_clock() {
+        if let Some(clock) = self.card_clock()
+            && clock.held_watched
+        {
             let mut state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
             let before = state.sent[queue];
             state.waits[queue].push_back((before, value));
@@ -11178,10 +11223,10 @@ impl Host {
         if setup && queue == crate::queues::GRAPHICS {
             self.order(crate::queues::GRAPHICS, submitted[crate::queues::COMPUTE], crate::queues::WHY_SETUP);
         }
-        // Uploads into title texture objects at the title's events
-        // (`crate::texevents`, the video planes): on the queue ahead of
-        // every list of this submission.
-        self.object_send(this_submission);
+        // Capture pending uploads into title texture objects (`crate::texevents`,
+        // the video planes) and their pre-submission layout brackets before
+        // `list.layouts_submitted()` advances `HostTexture` layouts.
+        let prepared_objects = Self::prepare_object_send();
         // The ranges shaders write are counted for it (with the relay).
         crate::shadow::preparing(this_submission);
         let started = std::time::Instant::now();
@@ -11463,8 +11508,11 @@ impl Host {
         }
         // Signal the copy fence immediately after all copy uploads for this
         // submission are sent so the copy queue completes and signals
-        // concurrently with sparse/card_before/Touch::of prep work.
+        // concurrently with object_send/sparse/card_before/Touch::of work.
         self.signal_copies();
+        if let Some(prepared) = prepared_objects {
+            self.send_object_uploads(this_submission, prepared);
+        }
         // Tile mappings of reserved buffers (`crate::sparse`): the memory of
         // what the lists of this submission and later ones use, on the
         // graphics queue ahead of them.
@@ -12656,10 +12704,10 @@ impl HostList {
                 // common state, taken to the copy state by the copy),
                 // which the list's draws then read.
                 FILL_LATE[5].fetch_add(1, Ordering::Relaxed);
-                list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
-                    Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                    ..Default::default()
-                }]);
+                crate::barriers::record_uav_barriers_for_shadows(
+                    list,
+                    fills.iter().map(|(_, _, shadow, _, _)| shadow.as_ref()),
+                );
                 let mut chunks: Vec<&ID3D12Resource> = Vec::new();
                 for (chunk, at, shadow, from, len) in &fills {
                     list.CopyBufferRegion(chunk, *at, &shadow.buffer, *from, *len);
@@ -12978,13 +13026,13 @@ impl HostList {
         // them (checked above).
         unsafe {
             if *readable {
-                self.list.ResourceBarrier(&[transition(buffer, constants, D3D12_RESOURCE_STATE_COPY_DEST)]);
+                self.list.ResourceBarrier(&[
+                    transition(buffer, constants, D3D12_RESOURCE_STATE_COPY_DEST),
+                    uav_barrier_for(&shadow.buffer),
+                ]);
+            } else {
+                self.list.ResourceBarrier(&[uav_barrier_for(&shadow.buffer)]);
             }
-            // What shaders of this list wrote to the copy before, first.
-            self.list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
-                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                ..Default::default()
-            }]);
             self.list.CopyBufferRegion(buffer, at, &shadow.buffer, offset, len);
             self.list.ResourceBarrier(&[transition(buffer, D3D12_RESOURCE_STATE_COPY_DEST, constants)]);
             *readable = true;
@@ -18635,6 +18683,19 @@ pub(crate) fn transition(
     }
 }
 
+pub(crate) fn uav_barrier_for(resource: &ID3D12Resource) -> D3D12_RESOURCE_BARRIER {
+    D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                // SAFETY: a borrowed pointer; the barrier never releases it.
+                pResource: unsafe { std::mem::transmute_copy(resource) },
+            }),
+        },
+    }
+}
+
 /// A window of the given client size, owned by its own message thread.
 fn window(width: u32, height: u32) -> windows::core::Result<HWND> {
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -20176,5 +20237,51 @@ mod layouts_for_read_copy_tests {
                 ([3, 0, 0, 0, 0, 0], LAYOUT_GENERIC_READ),
             ],
         );
+    }
+}
+
+#[cfg(test)]
+mod card_shader_compile_tests {
+    use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
+    use windows::Win32::Graphics::Direct3D::ID3DBlob;
+    use windows::core::{PCSTR, s};
+
+    use super::{CARD_COMPARE_WIDE, CARD_FETCH};
+
+    #[test]
+    fn card_compare_and_fetch_compile_with_o3() {
+        for (name, src) in [("CARD_COMPARE_WIDE", CARD_COMPARE_WIDE), ("CARD_FETCH", CARD_FETCH)] {
+            let mut code: Option<ID3DBlob> = None;
+            let mut errors: Option<ID3DBlob> = None;
+            // SAFETY: static HLSL source and entry/target literals live for the call.
+            let res = unsafe {
+                D3DCompile(
+                    src.as_ptr().cast(),
+                    src.len(),
+                    PCSTR::null(),
+                    None,
+                    None,
+                    s!("main"),
+                    s!("cs_5_1"),
+                    D3DCOMPILE_OPTIMIZATION_LEVEL3,
+                    0,
+                    &mut code,
+                    Some(&mut errors),
+                )
+            };
+            if let Err(e) = res {
+                let msg = errors.map_or_else(String::new, |b| unsafe {
+                    String::from_utf8_lossy(std::slice::from_raw_parts(
+                        b.GetBufferPointer().cast::<u8>(),
+                        b.GetBufferSize(),
+                    ))
+                    .into_owned()
+                });
+                panic!("{name} failed to compile with -O3: {e:?}: {msg}");
+            }
+            let blob = code.expect("compiled DXBC blob");
+            // SAFETY: valid COM blob returned by D3DCompile.
+            assert!(unsafe { blob.GetBufferSize() } > 0, "{name} produced empty DXBC");
+        }
     }
 }

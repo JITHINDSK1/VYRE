@@ -84,8 +84,10 @@
 //! the frame dump's ops file, and the diagnostics report counts them.
 
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_BARRIER_GROUP, D3D12_BARRIER_GROUP_0, D3D12_BARRIER_TYPE_GLOBAL, D3D12_BARRIER_TYPE_TEXTURE,
-    D3D12_GLOBAL_BARRIER, D3D12_TEXTURE_BARRIER, ID3D12GraphicsCommandList, ID3D12GraphicsCommandList7, ID3D12Resource,
+    D3D12_BARRIER_ACCESS, D3D12_BARRIER_GROUP, D3D12_BARRIER_GROUP_0, D3D12_BARRIER_SYNC,
+    D3D12_BARRIER_TYPE_BUFFER, D3D12_BARRIER_TYPE_GLOBAL, D3D12_BARRIER_TYPE_TEXTURE,
+    D3D12_BUFFER_BARRIER, D3D12_GLOBAL_BARRIER, D3D12_TEXTURE_BARRIER, ID3D12GraphicsCommandList,
+    ID3D12GraphicsCommandList7, ID3D12Resource,
 };
 use windows::core::Interface;
 
@@ -683,8 +685,6 @@ pub(crate) struct Read {
     /// Whether a kept entry orders execute-indirect after it
     /// ([`Global::orders_indirect`]).
     pub(crate) orders_indirect: bool,
-    /// Kept entries given the clamp's read ([`Read::widen`]).
-    widened: u32,
     /// Kept entries given any access ([`Read::host_access`]).
     any_access: u32,
     /// The call's texture entries as barriers on the host textures, in the
@@ -735,7 +735,6 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
     read.kept.clear();
     read.dropped = [0; 2];
     read.orders_indirect = false;
-    read.widened = 0;
     read.any_access = 0;
     read.textures.clear();
     read.copies.clear();
@@ -838,25 +837,6 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
 }
 
 impl Read {
-    /// The kept entries that order execute-indirect after them also order
-    /// the clamp's read of the record, a compute shader's (`crate::indirect`)
-    /// that stands between them and the fetch: SyncAfter EXECUTE_INDIRECT gets
-    /// COMPUTE_SHADING, AccessAfter INDIRECT_ARGUMENT gets SHADER_RESOURCE.
-    /// (vkd3d-proton's mapping of the two has both already; D3D12 does not
-    /// promise it.)
-    fn widen(&mut self) {
-        for g in &mut self.kept {
-            let before = *g;
-            if g.sync[1] & SYNC_EXECUTE_INDIRECT != 0 {
-                g.sync[1] |= SYNC_COMPUTE_SHADING;
-            }
-            if g.access[1] & ACCESS_INDIRECT_ARGUMENT != 0 {
-                g.access[1] |= ACCESS_SHADER_RESOURCE;
-            }
-            self.widened += u32::from(*g != before);
-        }
-    }
-
     /// The kept entries whose access pair D3D12 refuses in a global barrier
     /// ([`Global::global_takes`]: the title states them of one buffer)
     /// keep their syncs, which order, and name any access before and
@@ -1122,15 +1102,10 @@ pub(crate) fn describe(count: u32, groups: *const u8, read: &Read, recorded: &st
             }
         }
     }
-    let widened = if read.widened > 0 {
-        format!(" ({} given COMPUTE_SHADING / SHADER_RESOURCE for the clamp's read)", read.widened)
+    let widened = if read.any_access > 0 {
+        format!(" ({} given any access: pairs no global barrier takes)", read.any_access)
     } else {
         String::new()
-    };
-    let widened = if read.any_access > 0 {
-        format!("{widened} ({} given any access: pairs no global barrier takes)", read.any_access)
-    } else {
-        widened
     };
     text.push_str(&format!(
         " -> {} global{widened}, {} dropped (SyncBefore NONE {}, SyncAfter NONE {}){}; {recorded}",
@@ -1232,6 +1207,136 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
     record(&list.list7, &[wait.global()], &[]);
 }
 
+/// Whether `shadow` may be placed in the aliased pool heap (`crate::poolheap`),
+/// where another resource can share the same heap memory; targeted buffer or
+/// UAV barriers on `shadow.buffer` alone would not order aliasing neighbors, so
+/// callers fall back to a global/NULL barrier.
+pub(crate) fn shadow_in_poolheap(shadow: &crate::shadow::Shadow) -> bool {
+    if !crate::cardmem::share_pool() || !shadow.owned() || shadow.window() {
+        return false;
+    }
+    let (start, len) = shadow.span();
+    crate::regions::pool_range_of(start as usize).is_some()
+        || !crate::regions::in_taken(start as usize, len as usize)
+}
+
+/// Records targeted `D3D12_BUFFER_BARRIER`s on `list` for one or more
+/// `(resource, sync_before, sync_after, access_before, access_after)` entries,
+/// updating diagnostics barrier stats under `wait_kind` (matching [`wait`]).
+pub(crate) fn buffer_barriers(
+    list: &HostList,
+    entries: &[(&ID3D12Resource, u32, u32, u32, u32)],
+    #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))] wait_kind: Wait,
+) {
+    if entries.is_empty() {
+        return;
+    }
+    list.noted_barrier();
+    #[cfg(feature = "diagnostics")]
+    {
+        list.note_op(|| format!("wait (ours, {}): {} buffer barrier(s)", wait_kind.name(), entries.len()));
+        recorded(list, wait_kind.site());
+        crate::passes::by(wait_kind.site());
+    }
+    let mut stack: [D3D12_BUFFER_BARRIER; 4] = std::array::from_fn(|_| D3D12_BUFFER_BARRIER::default());
+    let n = entries.len();
+    assert!(n <= stack.len());
+    for (dst, &(resource, sync_before, sync_after, access_before, access_after)) in stack[..n].iter_mut().zip(entries) {
+        *dst = D3D12_BUFFER_BARRIER {
+            SyncBefore: D3D12_BARRIER_SYNC(sync_before as i32),
+            SyncAfter: D3D12_BARRIER_SYNC(sync_after as i32),
+            AccessBefore: D3D12_BARRIER_ACCESS(access_before as i32),
+            AccessAfter: D3D12_BARRIER_ACCESS(access_after as i32),
+            // SAFETY: borrowed pointer; the barrier never releases it and `resource` outlives `Barrier`.
+            pResource: unsafe { std::mem::transmute_copy(resource) },
+            Offset: 0,
+            Size: u64::MAX,
+        };
+    }
+    let group = D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_BUFFER,
+        NumBarriers: n as u32,
+        Anonymous: D3D12_BARRIER_GROUP_0 { pBufferBarriers: stack.as_ptr() },
+    };
+    // SAFETY: an open list; `stack` and the resources it borrows live through the call.
+    unsafe { list.list7.Barrier(&[group]) };
+}
+
+/// Records targeted legacy UAV barriers for the deduplicated set of
+/// `shadow.buffer` resources in `shadows`. Falls back to a single NULL UAV
+/// barrier if any shadow may reside in the aliased pool heap
+/// ([`shadow_in_poolheap`]).
+pub(crate) fn record_uav_barriers_for_shadows<'a>(
+    list: &ID3D12GraphicsCommandList,
+    shadows: impl IntoIterator<Item = &'a crate::shadow::Shadow>,
+) {
+    use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_TYPE_UAV};
+    let mut barriers: Vec<D3D12_RESOURCE_BARRIER> = Vec::new();
+    let mut seen: Vec<*mut core::ffi::c_void> = Vec::new();
+    let mut any_pooled = false;
+    for shadow in shadows {
+        if shadow_in_poolheap(shadow) {
+            any_pooled = true;
+            break;
+        }
+        let raw = shadow.buffer.as_raw();
+        if !seen.contains(&raw) {
+            seen.push(raw);
+            barriers.push(crate::host::uav_barrier_for(&shadow.buffer));
+        }
+    }
+    if any_pooled {
+        // SAFETY: an open list; NULL UAV barrier orders all UAV writes including aliased pool heaps.
+        unsafe {
+            list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                ..Default::default()
+            }]);
+        }
+        return;
+    }
+    if !barriers.is_empty() {
+        // SAFETY: an open list; every resource borrowed by `barriers` is held live by `shadows`.
+        unsafe {
+            list.ResourceBarrier(&barriers);
+        }
+    }
+}
+
+/// Records a targeted buffer barrier on `resource` before the indirect-argument
+/// clamp compute shader reads it (`crate::indirect::bound_split` /
+/// `record_check`): syncs any prior writer of the indirect argument buffer to
+/// `SYNC_COMPUTE_SHADING` / `ACCESS_SHADER_RESOURCE` without widening every
+/// normal `SYNC_EXECUTE_INDIRECT` title barrier.
+pub(crate) fn clamp_before(list: &HostList, resource: &ID3D12Resource) {
+    list.noted_barrier();
+    #[cfg(feature = "diagnostics")]
+    {
+        list.note_op(|| {
+            "wait (ours, before a clamp): buffer sync ALL>COMPUTE_SHADING access COMMON>SHADER_RESOURCE".to_owned()
+        });
+        recorded(list, stats::SITE_CLAMP_BEFORE);
+        crate::passes::by(stats::SITE_CLAMP_BEFORE);
+    }
+    let barrier = D3D12_BUFFER_BARRIER {
+        SyncBefore: D3D12_BARRIER_SYNC(SYNC_ALL as i32),
+        SyncAfter: D3D12_BARRIER_SYNC(SYNC_COMPUTE_SHADING as i32),
+        AccessBefore: D3D12_BARRIER_ACCESS(ACCESS_COMMON as i32),
+        AccessAfter: D3D12_BARRIER_ACCESS(ACCESS_SHADER_RESOURCE as i32),
+        // SAFETY: borrowed pointer; the barrier never releases it and `resource` outlives `Barrier`.
+        pResource: unsafe { std::mem::transmute_copy(resource) },
+        Offset: 0,
+        Size: u64::MAX,
+    };
+    let group = D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_BUFFER,
+        NumBarriers: 1,
+        Anonymous: D3D12_BARRIER_GROUP_0 { pBufferBarriers: &barrier },
+    };
+    // SAFETY: an open list; `barrier` and `resource` live through the call.
+    unsafe { list.list7.Barrier(&[group]) };
+}
+
 /// One `Barrier` call of the global barriers `globals` and the texture
 /// barriers `textures` (not both empty), a group of each kind there is.
 fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
@@ -1273,7 +1378,6 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
     }
     READ.with_borrow_mut(|read| {
         self::read(count, groups, read);
-        read.widen();
         read.host_access();
         read.dedup_kept();
         #[cfg(feature = "diagnostics")]
@@ -1685,7 +1789,8 @@ pub(crate) mod stats {
     pub(crate) const TWINS_IN: usize = 31;
     pub(crate) const TWINS_OUT: usize = 32;
     pub(crate) const TWINS_NOT: usize = 33;
-    const COUNTERS: usize = 34;
+    pub(crate) const SITE_CLAMP_BEFORE: usize = 34;
+    const COUNTERS: usize = 35;
 
     static COUNT: [AtomicU64; COUNTERS] = [const { AtomicU64::new(0) }; COUNTERS];
     /// Entries by their four values (all read, kept or not).

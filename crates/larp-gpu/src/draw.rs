@@ -8,6 +8,7 @@
 //! stencil reference, topology, targets) is set on the host list as the
 //! title sets it.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use larp_shader::{ResourceType, RootType, UsedResource};
@@ -8247,7 +8248,8 @@ mod hud_scissors_reuse_tests {
 #[cfg(test)]
 mod picks_tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::{HeapPass, Mutex, Picked, Picks};
 
