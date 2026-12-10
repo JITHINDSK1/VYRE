@@ -15,6 +15,11 @@ $env:LARP_CACHE_DIR = Join-Path $install 'cache-optimized'
 $env:LARP_DLSS_PATH = Join-Path $PSScriptRoot 'dlss'
 $env:LARP_FSR_PATH = Join-Path $PSScriptRoot 'fsr'
 $env:LARP_TRAINER = '1'
+# Ryzen AI 7 350 shares a single 16 MiB L3 cache across all 8 cores (4 Zen 5 + 4 Zen 5c).
+# Keep threads unpinned across all 16 logical processors instead of saturating 4 cores (0x3333).
+$env:LARP_CORES = 'free'
+# Match the 8 physical cores without oversubscribing when unpinned across all 16 LPs.
+$env:LARP_SUBRENDER_WORKERS = '8'
 # Only guest half operations supported by the translator use native hardware half.
 if (-not $WideShaderMath) { $env:LARP_FP16_FULL = '1' }
 if ($Measure) { $env:LARP_TITLE_FRAME_STATS = '1' }
@@ -28,8 +33,8 @@ $log = Join-Path $logs ('optimized-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 $args_ = @('run', ('"' + $title + '"'), '--execute', '--')
 if (-not $Intro) { $args_ += '-skipToIIS' }
 
-Write-Host 'VYRE v0.2.0-experimental (LarpCity v1.3.0 fork)'
-Write-Host 'User-controlled F10 settings (persisted in data\7952987A\)'
+Write-Host 'VYRE v0.3.0 (LarpCity v1.3.0 fork)'
+Write-Host 'CPU: all 16 LPs unlocked (LARP_CORES=free, 8 recording workers) | Settings: data\7952987A\'
 $p = Start-Process -FilePath $exe -ArgumentList $args_ -WorkingDirectory $install -Wait -PassThru -NoNewWindow -RedirectStandardOutput "$log.out.log" -RedirectStandardError "$log.err.log"
 
 $sizes = @(Select-String -LiteralPath "$log.err.log" -Pattern 'DLSS: feature made render=(\d+x\d+) output=(\d+x\d+)' |

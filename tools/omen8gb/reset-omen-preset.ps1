@@ -33,7 +33,7 @@ $picturePreset = [ordered]@{
     exposure = '0.0'
     frame_generation = 'off'
     frame_generator = 'dlss'
-    reflex = 'on'
+    reflex = 'boost'
     texture_detail = 'full'
     nvapi_cvv = 'default'
     first_person = 'off'
@@ -44,6 +44,21 @@ $picturePreset = [ordered]@{
     motion_blur_scale = 'default'
     gamma = 'default'
     sync_interval = 'default'
+}
+
+$untestedPreset = @{
+    desired_fps = '30'
+    directional_shadow_quality = 'medium'
+    reflection_quality = 'medium'
+    volumetrics_quality = 'medium'
+    bvh_quality = 'low'
+    grass_lod = '0.75'
+    rt_local_shadows = 'medium'
+    rt_lod_light_shadows = 'off'
+    rt_dynamic_shadows = 'off'
+    ssro_sample_count = '2'
+    volumetrics_lighting_quality = 'medium'
+    water_lighting_quality = 'medium'
 }
 
 if (Test-Path -LiteralPath $settingsPath -PathType Leaf) {
@@ -59,15 +74,17 @@ if (Test-Path -LiteralPath $settingsPath -PathType Leaf) {
         }
         if ($trimmed -and -not $trimmed.StartsWith(';') -and -not $trimmed.StartsWith('#') -and $line -match '^\s*([A-Za-z0-9_]+)\s*=(.*)$') {
             $k = $matches[1]
+            $rhs = $matches[2]
             $comment = ''
-            if ($matches[2] -match '([;#].*)$') { $comment = ' ' + $matches[1].TrimEnd() }
+            if ($rhs -match '([;#].*)$') { $comment = ' ' + $matches[1].TrimEnd() }
             if ($section -eq 'picture' -and $picturePreset.Contains($k)) {
                 $seenPicture[$k] = $true
                 $lines.Add("$k = $($picturePreset[$k])$comment")
                 continue
             }
             if ($section -eq 'untested') {
-                $lines.Add("$k = default$comment")
+                $val = if ($untestedPreset.ContainsKey($k)) { $untestedPreset[$k] } else { 'default' }
+                $lines.Add("$k = $val$comment")
                 continue
             }
         }
@@ -112,14 +129,15 @@ foreach ($rk in $resetMenuKeys) {
 }
 $menuMap['console'] = 'series-s'
 $menuMap['display_mode'] = 'borderless'
-$menuMap['stream_budget'] = '3000'
+$menuMap['stream_budget'] = '3500'
 
 $menuLines = foreach ($k in $menuMap.Keys) { "$k = $($menuMap[$k])" }
 [IO.File]::WriteAllText($menuPath, ($menuLines -join "`r`n") + "`r`n", [Text.UTF8Encoding]::new($false))
 
-Write-Host 'VYRE v0.1.0-alpha | VYRE OMEN RTX 5050 Optimized preset restored:'
+Write-Host 'VYRE v0.3.0 | OMEN RTX 5050 Balanced Performance preset restored:'
 Write-Host '  Console: Series S | Display: Borderless (1920x1080) | Frame cap: 60'
-Write-Host '  Upscaler: DLSS Quality | Frame Gen: Off (user-controlled) | Reflex: On'
-Write-Host '  Texture detail: Full | Stream budget: 3000 MB | [untested]: Series S defaults'
+Write-Host '  Upscaler: DLSS Quality (0.3 sharp) | Frame Gen: Off | Reflex: Boost'
+Write-Host '  Texture detail: Full | Stream budget: 3500 MB | Grass LOD: 0.75'
+Write-Host '  Effects: Volumetrics/Sun Shadows/Reflections/Water/RT Local = Medium; Moving/Distant RT Shadows = Off; BVH = Low; SSRO = 2'
 Write-Host "  Backup saved to: $bakDir"
 Write-Host '  Saves, storage, and cache-optimized\ were untouched.'
