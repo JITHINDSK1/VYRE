@@ -9281,12 +9281,18 @@ impl Host {
         use std::sync::Arc;
         // The ranges this submission's shaders may write, per copy in card memory.
         let declared: Vec<Declared> = back.iter().filter(|(s, _)| s.carded()).map(|(s, r)| (s.clone(), r.clone())).collect();
+        let has_copies = CARD_COPIES.with(|c| !c.borrow().is_empty());
+        let needs_send = has_copies || crate::shadow::card_has_dirty();
+        if declared.is_empty() && !needs_send {
+            return None;
+        }
+        let needs_sync_or_first = needs_send || declared.iter().any(|(s, _)| !s.card_has_before());
         // The compute flights in the air the sends below go behind
         // ([`Host::graphics_send`]): the newest, and the host copies they
         // name (`None`: one of them is not known). Taken before the order of
         // the queue is held, which the line's lock must not be taken under.
-        let air = self
-            .flights(crate::queues::COMPUTE, 0, |flights, waited| {
+        let air = if needs_sync_or_first {
+            self.flights(crate::queues::COMPUTE, 0, |flights, waited| {
                 let live: Vec<_> = flights.iter().filter(|f| f.0 > waited).collect();
                 let latest = live.last()?.0;
                 let mut named: Option<FastSet<usize>> = Some(FastSet::default());
@@ -9300,7 +9306,10 @@ impl Host {
                 }
                 Some((latest, named))
             })
-            .flatten();
+            .flatten()
+        } else {
+            None
+        };
         // With the relay: the order of the queue is held from here until
         // what is taken is on the queue, and the taking is numbered.
         let mut order = late().then(|| QUEUE_ORDER.lock().unwrap_or_else(|e| e.into_inner()));
@@ -9311,10 +9320,10 @@ impl Host {
             }
             None => 0,
         };
-        let mut dirty = crate::shadow::card_dirty(sent_as);
+        let mut dirty = if needs_send { crate::shadow::card_dirty(sent_as) } else { Vec::new() };
         // The submission's copies between host copies ([`copy_late`],
         // [`refresh_late`]).
-        let copies = CARD_COPIES.with(|c| std::mem::take(&mut *c.borrow_mut()));
+        let copies = if has_copies { CARD_COPIES.with(|c| std::mem::take(&mut *c.borrow_mut())) } else { Vec::new() };
         if declared.is_empty() && dirty.is_empty() && copies.is_empty() {
             return None;
         }

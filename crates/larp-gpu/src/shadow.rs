@@ -193,9 +193,12 @@ struct Card {
     /// first declared for the copy, and compared with the card's side, on
     /// the card, after each submission that declares some.
     before: Mutex<Option<ID3D12Resource>>,
+    /// Atomic mirrors of `before.is_some()` and `!dirty.is_empty()` for fast checks.
+    has_before: std::sync::atomic::AtomicBool,
     /// Offsets of the copy whose bytes changed on the CPU's side and have
     /// not gone to the card's side yet.
     dirty: Mutex<Vec<(usize, usize)>>,
+    dirty_pending: std::sync::atomic::AtomicBool,
     /// The offsets that went from `dirty` to the card's side, each with the number of the send that took it
     /// ([`card_dirty`]), kept until a fetch sent after it has been merged.
     /// Locked inside `dirty`'s lock.
@@ -262,6 +265,9 @@ static CARD_BYTES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
 /// The copies in the card's memory.
 static CARDED: Mutex<Vec<std::sync::Weak<Shadow>>> = Mutex::new(Vec::new());
+/// Fast check before taking `CARDED` and every shadow's `dirty`/`sent` locks.
+static CARD_DIRTY_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CARD_DIRTY_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Since the last frame line: bytes copied to card sides and the ranges
 /// they were; pieces compared on the card, pieces fetched and their
@@ -462,19 +468,33 @@ fn card_dirty_from<T>(
     out
 }
 
+pub(crate) fn card_has_dirty() -> bool {
+    CARD_DIRTY_PENDING.load(Ordering::Acquire) || CARD_DIRTY_IN_FLIGHT.load(Ordering::Acquire) != 0
+}
+
 pub(crate) fn card_dirty(sent_as: u64) -> Vec<(Arc<Shadow>, Vec<(usize, usize)>)> {
+    if CARD_DIRTY_IN_FLIGHT.load(Ordering::Acquire) == 0 && !CARD_DIRTY_PENDING.swap(false, Ordering::AcqRel) {
+        return Vec::new();
+    }
     let fetched = RELAY_FETCHED.load(Ordering::Acquire);
     card_dirty_from(&CARDED, |shadow| {
         shadow
             .card
             .as_ref()
-            .map(|c| {
+            .and_then(|c| {
+                if !c.dirty_pending.load(Ordering::Acquire) && CARD_DIRTY_IN_FLIGHT.load(Ordering::Acquire) == 0 {
+                    return None;
+                }
                 let mut dirty = c.dirty.lock().unwrap_or_else(|e| e.into_inner());
+                c.dirty_pending.store(false, Ordering::Release);
+                if dirty.is_empty() {
+                    return None;
+                }
                 let ranges = std::mem::take(&mut *dirty);
                 let mut sent = c.sent.lock().unwrap_or_else(|e| e.into_inner());
                 sent.retain(|s| s.2 > fetched);
                 sent.extend(ranges.iter().map(|&(a, b)| (a, b, sent_as)));
-                ranges
+                Some(ranges)
             })
             .unwrap_or_default()
     })
@@ -3247,6 +3267,10 @@ impl Shadow {
         self.card.is_some()
     }
 
+    pub(crate) fn card_has_before(&self) -> bool {
+        self.card.as_ref().is_some_and(|c| c.has_before.load(Ordering::Acquire))
+    }
+
     /// The CPU side's bytes at offsets `[from, to)` changed: they go to the
     /// card's side before the next submission.
     fn card_changed(&self, from: usize, to: usize) {
@@ -3256,11 +3280,17 @@ impl Shadow {
         if from >= to {
             return;
         }
-        let mut dirty = card.dirty.lock().unwrap_or_else(|e| e.into_inner());
-        match dirty.last_mut() {
-            Some(last) if from <= last.1 && to >= last.0 => *last = (last.0.min(from), last.1.max(to)),
-            _ => dirty.push((from, to)),
+        CARD_DIRTY_IN_FLIGHT.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        {
+            let mut dirty = card.dirty.lock().unwrap_or_else(|e| e.into_inner());
+            match dirty.last_mut() {
+                Some(last) if from <= last.1 && to >= last.0 => *last = (last.0.min(from), last.1.max(to)),
+                _ => dirty.push((from, to)),
+            }
+            card.dirty_pending.store(true, Ordering::Release);
+            CARD_DIRTY_PENDING.store(true, Ordering::Release);
         }
+        CARD_DIRTY_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::Release);
     }
 
     /// Of a copy in the card's memory: the CPU's side (PC memory), the
@@ -3286,6 +3316,7 @@ impl Shadow {
         }
         *before = make(card.size);
         if before.is_some() {
+            card.has_before.store(true, Ordering::Release);
             CARD_BYTES[1].fetch_add(card_hash_bytes(card.size), Ordering::Relaxed);
         }
         before.is_some()
@@ -4828,7 +4859,9 @@ fn mirrored(start: u64, len: u64) -> Option<Shadow> {
             let card = Card {
                 staging: buffer,
                 before: Mutex::default(),
+                has_before: std::sync::atomic::AtomicBool::new(false),
                 dirty: Mutex::default(),
+                dirty_pending: std::sync::atomic::AtomicBool::new(false),
                 sent: Mutex::default(),
                 size,
             };
@@ -5601,5 +5634,26 @@ mod carded_tests {
         }
 
         writer.join().expect("writer completed");
+    }
+}
+
+#[cfg(test)]
+mod card_dirty_tests {
+    use super::*;
+
+    #[test]
+    fn atomic_dirty_tracking_transitions_and_drains_cleanly() {
+        let initial = card_has_dirty();
+        CARD_DIRTY_IN_FLIGHT.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        assert!(card_has_dirty());
+        CARD_DIRTY_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::Release);
+        CARD_DIRTY_PENDING.store(true, Ordering::Release);
+        assert!(card_has_dirty());
+        let drained = card_dirty(1);
+        assert!(drained.is_empty() || drained.iter().all(|(_, r)| !r.is_empty()));
+        assert!(!card_has_dirty());
+        if initial {
+            CARD_DIRTY_PENDING.store(true, Ordering::Release);
+        }
     }
 }
