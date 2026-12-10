@@ -14891,7 +14891,10 @@ impl CaptureWindow {
         let frames = self.times.len();
         let elapsed_s = self.us as f64 / 1e6;
         let [p50, p95, p99, worst, low1, low01] = Self::summary(&mut self.times);
+        let over_21_fps_budget = Self::misses(&self.times, 21);
+        let over_30_fps_budget = Self::misses(&self.times, 30);
         tracing::info!(frames, elapsed_s, fps = frames as f64 / elapsed_s,
+            over_21_fps_budget, over_30_fps_budget,
             p50_ms = p50, p95_ms = p95, p99_ms = p99, worst_ms = worst,
             low_1_fps = low1, low_0_1_fps = low01, "title present interval");
         let subs = SUBMIT_STAGE_COUNT.swap(0, Ordering::Relaxed);
@@ -14912,6 +14915,12 @@ impl CaptureWindow {
         self.us = 0;
     }
 
+    // summary() has already sorted the microsecond samples. A strict frame
+    // budget counts every late present, including isolated stalls.
+    fn misses(sorted_us: &[u32], fps: u32) -> usize {
+        sorted_us.len() - sorted_us.partition_point(|&us| u64::from(us) * u64::from(fps) <= 1_000_000)
+    }
+
     fn summary(times: &mut [u32]) -> [f64; 6] {
         times.sort_unstable();
         let n = times.len();
@@ -14927,6 +14936,9 @@ impl CaptureWindow {
 
 #[test]
 fn slow_frames_affect_tail_means_and_ranks_separately() {
+    let boundary = [33_333, 33_334, 47_619, 47_620];
+    assert_eq!(CaptureWindow::misses(&boundary, 21), 1);
+    assert_eq!(CaptureWindow::misses(&boundary, 30), 3);
     let mut times = vec![20_000; 1000];
     times[0] = 200_000;
     assert_eq!(CaptureWindow::summary(&mut times), [20.0, 20.0, 20.0, 200.0, 10000.0 / 380.0, 5.0]);

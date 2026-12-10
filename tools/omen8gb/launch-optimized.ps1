@@ -1,4 +1,4 @@
-﻿param([switch]$Intro, [switch]$Measure, [switch]$GpuTimings)
+﻿param([switch]$Intro, [switch]$Measure, [switch]$GpuTimings, [switch]$WideShaderMath)
 $ErrorActionPreference = 'Stop'
 $install = Split-Path -Parent $PSScriptRoot
 $gameDir = (Get-Content -LiteralPath (Join-Path $install 'game-dir.txt') -TotalCount 1).Trim()
@@ -15,6 +15,8 @@ $env:LARP_CACHE_DIR = Join-Path $install 'cache-optimized'
 $env:LARP_DLSS_PATH = Join-Path $PSScriptRoot 'dlss'
 $env:LARP_FSR_PATH = Join-Path $PSScriptRoot 'fsr'
 $env:LARP_TRAINER = '1'
+# Only guest half operations supported by the translator use native hardware half.
+if (-not $WideShaderMath) { $env:LARP_FP16_FULL = '1' }
 if ($Measure) { $env:LARP_TITLE_FRAME_STATS = '1' }
 if ($GpuTimings) { $env:LARP_CARD_TIMES = 'targets' }
 
@@ -26,7 +28,7 @@ $log = Join-Path $logs ('optimized-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 $args_ = @('run', ('"' + $title + '"'), '--execute', '--')
 if (-not $Intro) { $args_ += '-skipToIIS' }
 
-Write-Host 'VYRE v0.1.0-alpha (LarpCity v1.3.0 fork) — Less overhead. More frames.'
+Write-Host 'VYRE v0.2.0-experimental (LarpCity v1.3.0 fork)'
 Write-Host 'User-controlled F10 settings (persisted in data\7952987A\)'
 $p = Start-Process -FilePath $exe -ArgumentList $args_ -WorkingDirectory $install -Wait -PassThru -NoNewWindow -RedirectStandardOutput "$log.out.log" -RedirectStandardError "$log.err.log"
 

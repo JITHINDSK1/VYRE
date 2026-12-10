@@ -61,7 +61,7 @@ static HEAP: larp_gpu::Counting<mimalloc::MiMalloc> = larp_gpu::Counting(mimallo
 #[derive(Parser)]
 #[command(
     name = "larp",
-    version = "0.1.0-alpha (LarpCity v1.3.0)",
+    version = "0.2.0-experimental (LarpCity v1.3.0)",
     about = "VYRE — VRAM Yield & Rendering Efficiency | Less overhead. More frames. (LarpCity v1.3.0 fork)"
 )]
 struct Cli {
