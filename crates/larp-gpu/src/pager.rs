@@ -328,6 +328,13 @@ impl Drop for Locked {
 }
 
 impl Locked {
+    // All writers hold the title lock. Readers sample cumulative totals once per
+    // reporting interval; no locked read-modify-write is needed on each retry.
+    fn refuse_budget(&self, bytes: u64) {
+        for (counter, step) in BUDGET_TOTALS.iter().zip([1, bytes]) {
+            counter.store(counter.load(Relaxed).wrapping_add(step), Relaxed);
+        }
+    }
     fn used(&self) -> u64 {
         // SAFETY: the title's counter, eight bytes in its image; written
         // under the lock this holds.
@@ -543,10 +550,10 @@ impl State {
 
     fn written_at(base: usize, page: u32, order: usize) -> bool {
         let Some(f) = IN_FLIGHT.get() else { return false };
-        let started = std::time::Instant::now();
+        let started = pager_timer();
         let written = f(base + page as usize * PAGE, PAGE << order);
         add(IN_FLIGHT_ASKS, 1);
-        add(IN_FLIGHT_NS, started.elapsed().as_nanos() as u64);
+        if let Some(start) = started { add(IN_FLIGHT_NS, start.elapsed().as_nanos() as u64); }
         written
     }
 
@@ -582,11 +589,11 @@ impl State {
     fn commit(&self, page: u32, pages: u32) -> bool {
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
         let _zone = larp_tracy::zone_fine!("streamed: arena pages committed");
-        let started = std::time::Instant::now();
+        let started = pager_timer();
         let (at, len) = (self.address(page), pages as usize * PAGE);
         // SAFETY: inside the arena's reservation, which is ours.
         let done = unsafe { VirtualAlloc(at as *const _, len, MEM_COMMIT, PAGE_READWRITE) };
-        add(SYSTEM_NS, started.elapsed().as_nanos() as u64);
+        if let Some(start) = started { add(SYSTEM_NS, start.elapsed().as_nanos() as u64); }
         if done.is_null() {
             tracing::error!(
                 at = format_args!("{at:#x}"),
@@ -612,12 +619,12 @@ impl State {
     fn decommit_at(base: usize, page: u32, pages: u32) {
         use windows_sys::Win32::System::Memory::{MEM_DECOMMIT, VirtualFree};
         let _zone = larp_tracy::zone_fine!("streamed: arena pages decommitted");
-        let started = std::time::Instant::now();
+        let started = pager_timer();
         let (at, len) = (base + page as usize * PAGE, pages as usize * PAGE);
         // SAFETY: pages of the arena's reservation that nothing is handed
         // out in and no storage read writes (`give`, `settle`).
         let done = unsafe { VirtualFree(at as *mut _, len, MEM_DECOMMIT) } != 0;
-        add(SYSTEM_NS, started.elapsed().as_nanos() as u64);
+        if let Some(start) = started { add(SYSTEM_NS, start.elapsed().as_nanos() as u64); }
         if !done {
             tracing::error!(
                 at = format_args!("{at:#x}"),
@@ -637,13 +644,13 @@ impl State {
         let order = order_for(bytes);
         self.settle();
         let Some(page) = self.buddy.take(order) else {
-            refuse(REFUSED_ROOM, round64k(bytes));
+            refuse_room(round64k(bytes));
             return None;
         };
         let committed = (round64k(bytes) / PAGE as u64) as u32;
         if !self.commit(page, committed) {
             self.buddy.give(page, order);
-            refuse(REFUSED_ROOM, round64k(bytes));
+            refuse_room(round64k(bytes));
             return None;
         }
         self.blocks.insert(page, Block { order: order as u8, kind, committed });
@@ -716,17 +723,17 @@ impl State {
         }
         let asked = u64::from(n) * SLOT as u64;
         if t.used() == t.budget() {
-            refuse(REFUSED_BUDGET, asked);
+            t.refuse_budget(asked);
             return None;
         }
         self.settle();
         let Some(page) = self.buddy.take(0) else {
-            refuse(REFUSED_ROOM, asked);
+            refuse_room(asked);
             return None;
         };
         if !self.commit(page, 1) {
             self.buddy.give(page, 0);
-            refuse(REFUSED_ROOM, asked);
+            refuse_room(asked);
             return None;
         }
         t.set_used(t.used() + PAGE as u64);
@@ -855,8 +862,7 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
     }
     if t.used().wrapping_add(total) > t.budget() {
         t.starve();
-        drop(t);
-        refuse(REFUSED_BUDGET, total);
+        t.refuse_budget(total);
         return false;
     }
     let mut g = state();
@@ -1067,19 +1073,24 @@ const MAP_LOCK_SAMPLES: usize = 30;
 const COUNTS: usize = 31;
 
 static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
+static BUDGET_TOTALS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static LAST_BUDGET_TOTALS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static BREACHES: AtomicU64 = AtomicU64::new(0);
 /// Bytes of the arena committed now.
 static COMMITTED: AtomicU64 = AtomicU64::new(0);
+
+fn pager_timer() -> Option<std::time::Instant> {
+    (crate::cardzones::times() || tracing::enabled!(tracing::Level::DEBUG)).then(std::time::Instant::now)
+}
 
 fn add(i: usize, n: u64) {
     FRAME[i].fetch_add(n, Relaxed);
 }
 
-/// A hand-out of `bytes` refused for the reason `i` ([`REFUSED_BUDGET`] or
-/// [`REFUSED_ROOM`]): counted, and its bytes summed.
-fn refuse(i: usize, bytes: u64) {
-    add(i, 1);
-    add(if i == REFUSED_BUDGET { REFUSED_BUDGET_BYTES } else { REFUSED_ROOM_BYTES }, bytes);
+/// Hand-outs refused for room in the arena, and their total requested bytes.
+fn refuse_room(bytes: u64) {
+    add(REFUSED_ROOM, 1);
+    add(REFUSED_ROOM_BYTES, bytes);
 }
 
 /// The shortest time between two INFO lines of refused hand-outs.
@@ -1202,7 +1213,11 @@ pub(crate) fn line(frames: f64) {
     if ARENA[1].load(Relaxed) == 0 {
         return;
     }
-    let n: [u64; COUNTS] = std::array::from_fn(|i| FRAME[i].swap(0, Relaxed));
+    let mut n: [u64; COUNTS] = std::array::from_fn(|i| FRAME[i].swap(0, Relaxed));
+    for (i, slot) in [REFUSED_BUDGET, REFUSED_BUDGET_BYTES].into_iter().enumerate() {
+        let now = BUDGET_TOTALS[i].load(Relaxed);
+        n[slot] = now.wrapping_sub(LAST_BUDGET_TOTALS[i].swap(now, Relaxed));
+    }
     let c: [f64; COUNTS] = n.map(|n| n as f64 / frames);
     if crate::cardzones::times() {
         tracing::info!(
