@@ -389,6 +389,13 @@ struct Small {
     used: u16,
 }
 
+impl Small {
+    fn bucket(self) -> Option<(usize, usize)> {
+        if self.used == u16::MAX { return None; }
+        Some((usize::from(self.gpu), longest_free(self.used).1 as usize))
+    }
+}
+
 /// The longest run of free slots in a small page's bitmap: its start and
 /// length.
 fn longest_free(used: u16) -> (u32, u32) {
@@ -685,24 +692,18 @@ impl State {
         Some(b)
     }
 
-    fn index(&mut self, page: u32, s: Small, on: bool) {
-        let run = if s.used == u16::MAX { 0 } else { longest_free(s.used).1 } as usize;
-        if run == 0 {
+    fn set_small(&mut self, page: u32, s: Small) {
+        let old = self.small.insert(page, s).and_then(Small::bucket);
+        let new = s.bucket();
+        if old == new {
             return;
         }
-        let set = &mut self.runs[usize::from(s.gpu)][run];
-        if on {
-            set.insert(page);
-        } else {
-            set.remove(&page);
+        if let Some((class, run)) = old {
+            self.runs[class][run].remove(&page);
         }
-    }
-
-    fn set_small(&mut self, page: u32, s: Small) {
-        if let Some(old) = self.small.insert(page, s) {
-            self.index(page, old, false);
+        if let Some((class, run)) = new {
+            self.runs[class][run].insert(page);
         }
-        self.index(page, s, true);
     }
 
     /// `n` slots (1 to 16) in a small page of the class, from an existing
@@ -795,8 +796,9 @@ impl State {
             self.set_small(page, s);
             return;
         }
-        self.index(page, self.small[&page], false);
-        self.small.remove(&page);
+        if let Some((class, run)) = self.small.remove(&page).and_then(Small::bucket) {
+            self.runs[class][run].remove(&page);
+        }
         self.give(page, 0, 1);
         t.set_used(t.used().wrapping_sub(PAGE as u64));
         self.counted = self.counted.saturating_sub(PAGE as u64);
@@ -871,13 +873,18 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
         return false;
     };
     let mut done = 0;
+    let mut big_chunks = [0usize; 2];
+    let mut charged = 0u64;
     for i in 0..count {
         let s = size(i);
         let gpu = i >= virtuals;
         let at = if s < BIG {
             st.slots(&t, slots_for(s), gpu)
         } else {
-            st.block(round64k(s), if gpu { Kind::Gpu } else { Kind::Cpu })
+            let bytes = round64k(s);
+            charged = charged.wrapping_add(bytes);
+            big_chunks[usize::from(gpu)] += 1;
+            st.block(bytes, if gpu { Kind::Gpu } else { Kind::Cpu })
         };
         let Some(at) = at else { break };
         // SAFETY: as above.
@@ -901,15 +908,14 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
         add(REFUSED_MAPS, 1);
         return false;
     }
-    for i in 0..count {
-        let s = size(i);
-        let gpu = i >= virtuals;
-        if s >= BIG {
-            t.set_used(t.used().wrapping_add(round64k(s)));
-            add(if gpu { BLOCKS_GPU } else { BLOCKS_CPU }, 1);
-        } else {
-            add(if gpu { SLOTS_GPU } else { SLOTS_CPU }, 1);
-        }
+    if charged != 0 {
+        t.set_used(t.used().wrapping_add(charged));
+    }
+    for (counter, n) in [
+        (BLOCKS_CPU, big_chunks[0]), (BLOCKS_GPU, big_chunks[1]),
+        (SLOTS_CPU, virtuals - big_chunks[0]), (SLOTS_GPU, physicals - big_chunks[1]),
+    ] {
+        if n != 0 { add(counter, n as u64); }
     }
     t.peak();
     // SAFETY: as above; the title's map takes its first chunk's address as
@@ -1303,6 +1309,23 @@ pub(crate) fn line(frames: f64) {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn small_page_index_follows_the_bitmap_across_fragmentation_and_class_changes() {
+        let mut st = State::new(0, 8);
+        for gpu in [false, true] {
+            for used in [0x0f0f, 0x0f1f, 0x0fff, u16::MAX, 0x7fff, 0] {
+                st.set_small(3, Small { gpu, used });
+                let len = longest_free(used).1 as usize;
+                for class in 0..2 {
+                    for run in 0..=16 {
+                        assert_eq!(st.runs[class][run].contains(&3),
+                                   class == usize::from(gpu) && run != 0 && run == len);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn auto_stream_budget_only_lowers_small_cards_without_an_asked_budget() {
