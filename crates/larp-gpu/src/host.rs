@@ -14771,6 +14771,49 @@ impl Headline {
     }
 }
 
+/// Optional longer windows over the same title-present intervals as the frame
+/// log. No second present hook, lock or clock query on the rendering path.
+#[derive(Default)]
+struct CaptureWindow {
+    us: u64,
+    times: Vec<u32>,
+}
+
+impl CaptureWindow {
+    fn record(&mut self, batch: &[u32]) {
+        self.times.extend_from_slice(batch);
+        self.us += batch.iter().map(|&us| u64::from(us)).sum::<u64>();
+        if self.us < 60_000_000 { return; }
+        let frames = self.times.len();
+        let elapsed_s = self.us as f64 / 1e6;
+        let [p50, p95, p99, worst, low1, low01] = Self::summary(&mut self.times);
+        tracing::info!(frames, elapsed_s, fps = frames as f64 / elapsed_s,
+            p50_ms = p50, p95_ms = p95, p99_ms = p99, worst_ms = worst,
+            low_1_fps = low1, low_0_1_fps = low01, "title present interval");
+        self.times.clear();
+        self.us = 0;
+    }
+
+    fn summary(times: &mut [u32]) -> [f64; 6] {
+        times.sort_unstable();
+        let n = times.len();
+        let percentile = |p: usize| f64::from(times[(n * p).div_ceil(100) - 1]) / 1000.0;
+        let low = |divisor| {
+            let k = n.div_ceil(divisor);
+            let us: u64 = times[n - k..].iter().map(|&v| u64::from(v)).sum();
+            1e6 * k as f64 / us as f64
+        };
+        [percentile(50), percentile(95), percentile(99), percentile(100), low(100), low(1000)]
+    }
+}
+
+#[test]
+fn slow_frames_affect_tail_means_and_ranks_separately() {
+    let mut times = vec![20_000; 1000];
+    times[0] = 200_000;
+    assert_eq!(CaptureWindow::summary(&mut times), [20.0, 20.0, 20.0, 200.0, 10000.0 / 380.0, 5.0]);
+}
+
 /// The frame rate, shown in the window's caption every second and logged
 /// every few seconds.
 struct Meter {
@@ -14789,6 +14832,7 @@ struct Meter {
     /// ([`Meter::intervals_line`]).
     presented: Option<std::time::Instant>,
     intervals: Vec<u32>,
+    capture: Option<CaptureWindow>,
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
     plots: Plots,
@@ -14806,6 +14850,7 @@ impl Meter {
             logged: now,
             presented: None,
             intervals: Vec::new(),
+            capture: (std::env::var("LARP_TITLE_FRAME_STATS").as_deref() == Ok("1")).then(CaptureWindow::default),
             caption: None,
             plots: Plots::new(),
         }
@@ -14819,6 +14864,7 @@ impl Meter {
     /// one time to the next.
     fn intervals_line(&mut self) {
         let mut times = std::mem::take(&mut self.intervals);
+        if let Some(capture) = &mut self.capture { capture.record(&times); }
         if times.len() >= 2 {
             let mut steps: Vec<u32> = times.windows(2).map(|w| w[0].abs_diff(w[1])).collect();
             times.sort_unstable();
