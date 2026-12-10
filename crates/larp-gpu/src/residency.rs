@@ -94,6 +94,44 @@ fn flag_on(value: Option<&std::ffi::OsStr>) -> bool {
         })
 }
 
+/// Whether a flag is explicitly asked for (`1`, `on`, `true`, `yes`).
+fn flag_asked(value: Option<&std::ffi::OsStr>) -> bool {
+    value
+        .and_then(|v| v.to_str())
+        .map(str::trim)
+        .is_some_and(|v| {
+            v == "1"
+                || v.eq_ignore_ascii_case("on")
+                || v.eq_ignore_ascii_case("true")
+                || v.eq_ignore_ascii_case("yes")
+        })
+}
+
+/// Whether the shared alias pool's heaps (`crate::poolheap`) are tagged
+/// [`Priority::Critical`] alongside committed render targets and depth buffers.
+/// Defaults ON on cards under 10 GiB dedicated VRAM (overridable via
+/// `LARP_RESIDENCY_ALIAS_POOL=0`/`off`) and opt-in (`=1`) on larger cards.
+pub(crate) fn alias_pool(vram_bytes: u64) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = enabled() && alias_pool_wanted(vram_bytes, std::env::var_os("LARP_RESIDENCY_ALIAS_POOL").as_deref());
+        tracing::info!(
+            on,
+            vram_mb = vram_bytes >> 20,
+            "residency: shared alias-pool Critical priority (LARP_RESIDENCY_ALIAS_POOL)"
+        );
+        on
+    })
+}
+
+fn alias_pool_wanted(vram_bytes: u64, value: Option<&std::ffi::OsStr>) -> bool {
+    if vram_bytes > 0 && vram_bytes < (10 << 30) {
+        flag_on(value)
+    } else {
+        flag_asked(value)
+    }
+}
+
 /// Whether WDDM residency priority tagging is active (`LARP_RESIDENCY_PRIORITY`, default on).
 #[inline]
 pub(crate) fn enabled() -> bool {
@@ -327,5 +365,21 @@ mod tests {
         assert_eq!(after[1] - before[1], 1, "Elevated resource priority should succeed");
         assert_eq!(after[2] - before[2], 1, "Low resource priority should succeed");
         assert_eq!(after[3] - before[3], 0, "no SetResidencyPriority errors expected");
+    }
+
+    #[test]
+    fn alias_pool_defaults_on_for_small_cards_and_opt_in_otherwise() {
+        const SMALL: u64 = 8 << 30;
+        const LARGE: u64 = 16 << 30;
+        assert!(super::alias_pool_wanted(SMALL, None));
+        assert!(super::alias_pool_wanted(SMALL, Some(OsStr::new("1"))));
+        for off in ["0", "off", "false", "no", " off "] {
+            assert!(!super::alias_pool_wanted(SMALL, Some(OsStr::new(off))));
+        }
+        assert!(!super::alias_pool_wanted(LARGE, None));
+        assert!(!super::alias_pool_wanted(0, None));
+        for on in ["1", "on", "true", "Yes"] {
+            assert!(super::alias_pool_wanted(LARGE, Some(OsStr::new(on))));
+        }
     }
 }
