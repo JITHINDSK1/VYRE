@@ -1,0 +1,17 @@
+[package]
+name = "vyre-cache-gc"
+description = "VYRE selective audit and garbage collection for shader and PSO caches"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+larp-pipeline.workspace = true
+larp-shader = { workspace = true, features = ["host"] }
+
+[lints]
+workspace = true

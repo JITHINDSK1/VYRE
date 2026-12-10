@@ -120,8 +120,18 @@ Executed offline in `--release` mode (`-j 2`, `LARP_DXC_JOBS=1`, `RUST_TEST_THRE
 
 ## 6. Cache & SSD Protection
 
-- Integrating `upstream/main` shader improvements plus `#3600`, `#4584`, `#5449`, `#5477`, and `#5513`–`#5518` updates the content-addressed shader translation key cleanly **once** for v0.3.0. Expect one initial shader/PSO warmup pass on first launch in existing `cache-optimized\`; subsequent runs reuse the warmed cache.
+- Integrating `upstream/main` shader improvements plus `#3600`, `#4584`, `#5449`, `#5477`, and `#5513`–`#5518` updates the content-addressed shader translation key cleanly **once** for v0.3.0 (`0dbca36395773da09a79b527893ffdae43d919cc21d4238ea67f368c414b314b`). Future builds that do not modify `larp-shader` or `shader_cache.rs` reuse all compatible `shaders\`, `blobs-*\`, and `created-*` entries automatically.
 - Diagnostic telemetry (`LARP_TITLE_FRAME_STATS`, `LARP_CARD_TIMES`) is **OFF by default** in `Play-Optimized.cmd` to eliminate disk/timestamp overhead during normal gameplay.
+
+### Selective Cache Audit & Garbage Collection (`bin\vyre-cache-gc.exe`)
+- Implemented `tools/omen8gb/cache-gc` (`bin\vyre-cache-gc.exe`) outside `apps/larp` so `bin\larp.exe` and `warm-manifest-v1.bin` (`a8e21abd...`) are never rebuilt or invalidated.
+- **2026-12-10 Audit & Cleanup (`cache-optimized\`)**:
+  - **Before GC**: `212,668` files / **`12,760.73 MB` (`12.46 GiB`)**:
+    - Reusable core (`dstorage` `4,375.46 MB` + `images` `116.64 MB` + `created-*` inputs `240.07 MB` + `v0.3.0` `748` shaders `41.61 MB` + `v0.3.0` `707` PSOs & `warm-manifest-v1.bin` `56.01 MB`): **`4,829.80 MB` (`4.72 GiB`)**, `1,467` files.
+    - Rollback-compatible `v0.2.0` (`backups\vyre-v0.2.0-before-v0.3`, build `47b7059a...`, `19,470` shaders `879.16 MB` + `627` PSOs `109.41 MB`): **`988.57 MB` (`0.97 GiB`)**, `20,097` files.
+    - Obsolete & recoverable (`v0.1.0` `6d27b65` + pre-v0.1 Dec 9: `38,937` shaders `1,769.83 MB` + `152,167` PSOs `5,172.54 MB`): **`6,942.37 MB` (`6.78 GiB`)**, `191,104` files.
+  - **Executed GC (`bin\vyre-cache-gc.exe --collect`)**: Deleted **`191,104` obsolete files (`6,942.37 MB` / `6.78 GiB`, 0 errors)** while preserving `dstorage\`, `images\`, `created-*` (`19,088` shader containers, `88,937` PSO records), `warm-manifest-v1.bin` (`684/684` verified), active `v0.3.0`, and `v0.2.0` rollback caches, and recorded `vyre-compat-epochs.tsv` so future non-shader builds keep all compatible PSO eras.
+  - Pass `--audit` for dry-run inspection or `--collect --prune-rollback` if `v0.2.0` rollback caches (`0.97 GiB`) are no longer needed. Refuse-guards block collection if `larp.exe`, `cargo.exe`, `rustc.exe`, or `dxc.exe` are running.
 
 ---
 
