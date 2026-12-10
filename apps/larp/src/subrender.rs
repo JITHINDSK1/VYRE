@@ -107,18 +107,41 @@ impl Live {
 /// behind the build's five (two for each: `first_use_rec`, `worker_xrec`),
 /// by the record's address. A record's cells are never taken away: the
 /// title clears a record it allocates, and so are they then.
-static TRACK: std::sync::RwLock<Option<std::collections::HashMap<usize, &'static [std::sync::atomic::AtomicU64; 6]>>> = std::sync::RwLock::new(None);
+type TrackCells = [std::sync::atomic::AtomicU64; 6];
+static TRACK: std::sync::RwLock<Option<std::collections::HashMap<usize, &'static TrackCells>>> = std::sync::RwLock::new(None);
+
+thread_local! {
+    // Only addresses are cached. Values and clears still go to the same
+    // atomic cells on every worker, including when a title record is reused.
+    static TRACK_CACHE: [std::cell::Cell<Option<(usize, &'static TrackCells)>>; 64] =
+        const { [const { std::cell::Cell::new(None) }; 64] };
+    // Added recording threads look up leaked per-(row, slot, index) shadow
+    // view buffers repeatedly; cache the heap buffer pointer thread-locally.
+    static SHADOW_VIEW_CACHE: [std::cell::Cell<Option<((usize, usize, usize), usize)>>; 32] =
+        const { [const { std::cell::Cell::new(None) }; 32] };
+}
 
 /// Where record `entry` keeps pointer `kind` (0, 1) of queue slot `slot`
 /// (5 to 7).
 extern "C" fn track_cell(entry: usize, slot: usize, kind: usize) -> *const std::sync::atomic::AtomicU64 {
     let at = ((slot - BUILT) * 2 + kind).min(5);
-    if let Some(cells) = TRACK.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|map| map.get(&entry)) {
-        return &cells[at];
+    TRACK_CACHE.with(|cache| {
+        let slot = &cache[((entry >> 4) ^ (entry >> 10)) & (cache.len() - 1)];
+        if let Some((key, cells)) = slot.get() && key == entry {
+            return &cells[at] as *const _;
+        }
+        let cells = shared_cells(entry);
+        slot.set(Some((entry, cells)));
+        &cells[at]
+    })
+}
+
+fn shared_cells(entry: usize) -> &'static TrackCells {
+    if let Some(cells) = TRACK.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|map| map.get(&entry).copied()) {
+        return cells;
     }
     let mut map = TRACK.write().unwrap_or_else(|e| e.into_inner());
-    let cells = *map.get_or_insert_with(Default::default).entry(entry).or_insert_with(|| Box::leak(Box::new([const { std::sync::atomic::AtomicU64::new(0) }; 6])));
-    &cells[at]
+    *map.get_or_insert_with(Default::default).entry(entry).or_insert_with(|| Box::leak(Box::new([const { std::sync::atomic::AtomicU64::new(0) }; 6])))
 }
 
 /// After the title cleared a record it just allocated (`entry`).
@@ -147,16 +170,42 @@ static SHADOW_VIEWS: std::sync::RwLock<Option<std::collections::HashMap<(usize, 
 /// again at every use so that it follows the title's making the views anew.
 extern "C" fn shadow_view(row: usize, scaled: usize, index: usize) -> usize {
     let key = (row, scaled >> 4, index);
-    let known = SHADOW_VIEWS.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|map| map.get(&key).copied());
-    let view = known.unwrap_or_else(|| {
-        let mut map = SHADOW_VIEWS.write().unwrap_or_else(|e| e.into_inner());
-        *map.get_or_insert_with(Default::default).entry(key).or_insert_with(|| Box::leak(Box::new(View([0; 32]))) as *mut View as usize)
+    let view = SHADOW_VIEW_CACHE.with(|cache| {
+        let h = key.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (key.1 << 7) ^ key.2;
+        let slot = &cache[h & (cache.len() - 1)];
+        if let Some((cached_key, addr)) = slot.get() && cached_key == key {
+            return addr;
+        }
+        let known = SHADOW_VIEWS.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|map| map.get(&key).copied());
+        let view = known.unwrap_or_else(|| {
+            let mut map = SHADOW_VIEWS.write().unwrap_or_else(|e| e.into_inner());
+            *map.get_or_insert_with(Default::default).entry(key).or_insert_with(|| Box::leak(Box::new(View([0; 32]))) as *mut View as usize)
+        });
+        slot.set(Some((key, view)));
+        view
     });
     unsafe {
         let first = *((*(row as *const usize) + index * 8) as *const usize);
         std::ptr::copy_nonoverlapping(first as *const u8, view as *mut u8, 32);
     }
     view
+}
+
+#[cfg(test)]
+#[test]
+fn cached_record_cells_follow_shared_resets_and_key_collisions() {
+    let a = 0x123400;
+    let b = a + 0x10000;
+    let cell = track_cell(a, BUILT, 0);
+    shared_cells(a)[0].store(17, Ordering::Relaxed);
+    std::thread::spawn(move || {
+        assert_eq!(track_cell(a, BUILT, 0), &shared_cells(a)[0] as *const _);
+        track_made(a, 0);
+    }).join().unwrap();
+    assert_eq!(shared_cells(a)[0].load(Ordering::Relaxed), 0);
+    assert_ne!(track_cell(b, BUILT, 0), cell);
+    assert_eq!(track_cell(a, BUILT, 0), cell);
+    assert_eq!(track_cell(a, BUILT + 2, 1), &shared_cells(a)[5] as *const _);
 }
 
 unsafe extern "C" {
