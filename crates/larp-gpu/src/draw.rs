@@ -8320,9 +8320,9 @@ mod hud_scissors_reuse_tests {
 mod picks_tests {
     use std::sync::Arc;
     use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::{HeapPass, Mutex, Picked, Picks};
+    use super::{HeapPass, Picked, Picks};
 
     fn snap_sorted(picks: &mut Picks<u32>) -> Vec<(u32, u64, u64)> {
         let mut out: Vec<(u32, u64, u64)> =
